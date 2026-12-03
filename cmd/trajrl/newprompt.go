@@ -7,12 +7,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/hanlinai/trajrl-cli/internal/attest"
 	"github.com/hanlinai/trajrl-cli/internal/cli/clierr"
 	"github.com/hanlinai/trajrl-cli/internal/cli/keycmd"
 	"github.com/hanlinai/trajrl-cli/internal/ownerkey"
+	"github.com/hanlinai/trajrl-cli/internal/proto"
 )
 
 // published is the platform's launch policies this trajrl carries:
@@ -23,27 +25,86 @@ import (
 var published embed.FS
 
 // newFirst asks, before "new", what a first sandbox on this machine needs:
-// which image, a disk key, the launch policies. Enter takes the default.
+// which image, a disk key (the launch policies newPolicies saw to first).
+// Enter takes the default.
 // Without a terminal, with --json or with -y/--yes, the defaults are taken
 // without asking, and a disk key is not made (it needs a passphrase). It
 // returns the arguments for new, -y/--yes taken out.
 func newFirst(args []string) []string {
-	yes := false
+	given := args
+	yes, gpu := false, false
 	out := args[:1:1]
 	for _, a := range args[1:] {
-		if a == "-y" || a == "--yes" {
+		switch a {
+		case "-y", "--yes":
 			yes = true
-			continue
+		case "-gpu", "--gpu":
+			gpu = true
+		default:
+			out = append(out, a)
 		}
-		out = append(out, a)
 	}
 	args = out
-	if helpAsked(args) {
+	// What is checked here (a GPU size above all) is read as Go's flag
+	// package reads it, trajrl's and then the entry point's: what the
+	// platform acts on. A line they read otherwise than said is refused.
+	line, err := keycmd.ParseNew(args)
+	if keycmd.IsHelp(err) {
 		return args
 	}
-	ask := !yes && interactive() && !clierr.WantsJSON(args[1:])
+	if late := keycmd.NameAfterFlags(args); late != "" {
+		os.Exit(failNext(clierr.Usage, "", "%s comes after the platform's flags: NAME goes before them (%s new NAME --size SIZE ...)", late, prog))
+	}
+	if err != nil {
+		os.Exit(failNext(clierr.Usage, "", "new's flags cannot be read as the platform would read them: %v", err))
+	}
+	// -y, --yes and --gpu are taken out wherever they are: refused where
+	// Go's flag package would read one as the value of the flag before it.
+	g, err := keycmd.ParseNew(given, "y", "gpu")
+	if err != nil {
+		os.Exit(failNext(clierr.Usage, "", "new's flags cannot be read as the platform would read them: %v", err))
+	}
+	for _, w := range []string{"-y", "--yes", "-gpu", "--gpu"} {
+		if f := g.FlagWithValue(w); f != "" {
+			os.Exit(failNext(clierr.Usage, "", "%s is the value of -%s here, and %s would take it as its own flag: give -%s=VALUE", w, f, prog, f))
+		}
+	}
+	if gpu && len(line.Entry("size")) > 0 {
+		os.Exit(failNext(clierr.Usage, "", "--gpu picks the size: give --gpu or --size, not both"))
+	}
+	if len(line.Entry("size")) > 1 {
+		os.Exit(failNext(clierr.Usage, "", "--size is given more than once: give it once"))
+	}
+	if msg, next := newBlocked(args); msg != "" {
+		os.Exit(failNext(clierr.Failed, next, "%s", msg))
+	}
+	pick := interactive() && !clierr.WantsJSON(args[1:])
+	if gpu && !pick {
+		os.Exit(failNext(clierr.NeedsOwner, prog+" sizes", "--gpu picks a GPU machine on a terminal; without one, choose its size from %s sizes and give %s new [NAME] --size SIZE -y. next: %s sizes", prog, prog, prog))
+	}
+	ask := !yes && pick
+	newPolicies(args, ask)
+	c := loadConfigOrEmpty()
+	var offer sizeOffer
+	if gpu {
+		offer = pickGPU(c)
+	}
+	named, at := keycmd.NameOfNew(args)
+	if named == "" {
+		args = slices.Insert(args, at, newName())
+	}
+	// A GPU size boots only its own image (the platform's gpu image), so it is never asked for one.
+	gpuSize := gpu
+	if gpu {
+		args = append(args, "--size", offer.Name)
+		confirmGPU(c, args, given, offer, true, yes)
+	} else if size := line.EntryValue("size"); proto.SizeGPUs(size) > 0 {
+		gpuSize = true
+		s, listed := gpuOffer(c, size)
+		confirmGPU(c, args, given, s, listed, yes)
+	}
 
-	if ask && !givenFlag(args, "image") {
+	if ask && named != "" && !gpuSize && !line.Image {
 		if choose("Image:", []string{"TrajRL system image", "Your own container image (REGISTRY/REPO@sha256:...)"}) == 1 {
 			for {
 				ref := askLine("Image, by digest (REGISTRY/REPO@sha256:...): ")
@@ -56,39 +117,103 @@ func newFirst(args []string) []string {
 		}
 	}
 
-	dir := flagValue(args, "dir")
+	dir := line.OwnValue("dir")
 	if dir == "" {
 		dir = keycmd.DefaultDir()
 	}
 	if _, err := os.Stat(ownerkey.KeyFileIn(dir)); errors.Is(err, os.ErrNotExist) {
 		if !ask || !yesNo("This machine has no disk key yet. Make one now?") {
-			os.Exit(fail(1, "this machine has no disk key yet: run %s new NAME in a terminal, which makes one, or %s key init (or %s key restore, from your recovery phrase)", prog, prog, prog))
+			os.Exit(failNext(1, prog+" key init", "this machine has no disk key yet: run %s new NAME in a terminal, which makes one, or %s key init (or %s key restore, from your recovery phrase)", prog, prog, prog))
 		}
 		ki := []string{"key", "init"}
-		if flagValue(args, "dir") != "" {
+		if line.OwnValue("dir") != "" {
 			ki = append(ki, "-dir", dir)
 		}
-		if pf := flagValue(args, "passphrase-file"); pf != "" {
+		if pf := line.OwnValue("passphrase-file"); pf != "" {
 			ki = append(ki, "-passphrase-file", pf)
 		}
 		keyCmd(ki)
 		fmt.Fprintln(os.Stderr)
 	}
 
-	if !givenFlag(args, "policy") {
-		if have, _ := policies(); len(have) == 0 {
-			files := publishedPolicies()
-			switch {
-			case len(files) == 0:
-				fmt.Fprintf(os.Stderr, "This %s carries no published launch policy yet: add the one you accept with %s policy add FILE.\n", prog, prog)
-			case !ask || yesNo(fmt.Sprintf("No launch policy yet. Accept TrajRL's published policies (%d, carried by this %s)?", len(files), prog)):
-				if err := addPublished(files); err != nil {
-					fail(0, "%v", err)
-				}
+	return args
+}
+
+// whatPolicyIs says in a few lines what a launch policy is, for one who
+// has never heard of it.
+const whatPolicyIs = `A launch policy lists the measurements a genuine TrajRL sandbox reports: its TD firmware,
+its kernel and command line, and its TD attributes (not a debug TD). %s sends a sandbox the
+key to its disk only when an Intel-signed quote from the TDX hardware matches one, so that
+the platform cannot run anything else in its place; with no policy it has nothing to check
+against, and refuses.
+`
+
+// newPolicies, before "new" asks or does anything, sees that there is a
+// launch policy to verify the new sandbox against: one given with -policy,
+// one in the policy directory, or TrajRL's published ones that this trajrl
+// carries, which it then offers (taken without asking without a terminal,
+// with --json or with -y/--yes). Without any, new could only fail after
+// the questions, so it stops here and says why (#259). With policies in the
+// directory, the carried ones missing from it by name are added only after
+// a yes in a terminal; otherwise a note says so and nothing is added.
+func newPolicies(args []string, ask bool) {
+	if helpAsked(args) || len(newLine(args).Own("policy")) > 0 {
+		return
+	}
+	asJSON := clierr.WantsJSON(args[1:])
+	files := publishedPolicies()
+	if have, _ := policies(); len(have) > 0 {
+		var missing []string
+		for _, f := range files {
+			if !slices.Contains(have, filepath.Join(policyDir(), publishedName(f))) {
+				missing = append(missing, f)
 			}
 		}
+		switch {
+		case len(missing) == 0:
+		case !ask:
+			fmt.Fprintf(os.Stderr, "note: this %s carries %d published launch policies your policy directory does not have; they were not added (%s new in a terminal asks, or %s policy add FILE)\n", prog, len(missing), prog, prog)
+		case yesNo(fmt.Sprintf("This %s carries %d published launch policies your policy directory does not have (new sizes or image revisions). Accept them?", prog, len(missing))):
+			if err := addPublished(missing); err != nil {
+				fail(0, "%v", err)
+			}
+		}
+		return
 	}
-	return args
+	if len(files) == 0 {
+		if !asJSON {
+			fmt.Fprintf(os.Stderr, whatPolicyIs+"\n", prog)
+		}
+		os.Exit(failNext(clierr.Failed, prog+" policy add FILE", "cannot create a sandbox yet: this %s carries none of TrajRL's published launch policies, "+
+			"because TrajRL has not published them yet; a later %s will carry them (%s version shows this one). "+
+			"If you have a policy you accept, add it with %s policy add FILE, or give -policy FILE", prog, prog, prog, prog))
+	}
+	if ask {
+		fmt.Fprintf(os.Stderr, whatPolicyIs+"\n", prog)
+		if !yesNo(fmt.Sprintf("No launch policy yet. Accept TrajRL's published policies (%d, carried by this %s)?", len(files), prog)) {
+			os.Exit(failNext(clierr.Failed, prog+" policy add FILE", "no launch policy accepted: new needs one to verify the sandbox against; %s", noPolicy()))
+		}
+	}
+	if err := addPublished(files); err != nil {
+		os.Exit(fail(1, "%v", err))
+	}
+}
+
+func newBlocked(args []string) (string, string) {
+	cfg, c := checkConfig()
+	if cfg.Status == "fail" {
+		return fmt.Sprintf("sign in first: %s. next: %s", cfg.Message, cfg.Fix), fixCommand(cfg.Fix)
+	}
+	if key, _ := checkSSHKey(c); key.Status == "fail" {
+		return fmt.Sprintf("%s. next: %s", key.Message, key.Fix), fixCommand(key.Fix)
+	}
+	if len(newLine(args).Own("policy")) > 0 {
+		return "", ""
+	}
+	if pol := checkPolicies(); pol.Status == "fail" {
+		return fmt.Sprintf("%s. next: %s", pol.Message, pol.Fix), fixCommand(pol.Fix)
+	}
+	return "", ""
 }
 
 // publishedPolicies are the paths of the policies this trajrl carries.
@@ -103,6 +228,10 @@ func publishedPolicies() []string {
 	return files
 }
 
+func publishedName(f string) string {
+	return strings.ReplaceAll(strings.TrimPrefix(f, "policies/"), "/", "-")
+}
+
 // addPublished puts the carried policies in the policy directory, each as
 // rev<N>-<model>-<size>.json.
 func addPublished(files []string) error {
@@ -114,8 +243,7 @@ func addPublished(files []string) error {
 		if err != nil {
 			return err
 		}
-		name := strings.ReplaceAll(strings.TrimPrefix(f, "policies/"), "/", "-")
-		dst := filepath.Join(policyDir(), name)
+		dst := filepath.Join(policyDir(), publishedName(f))
 		if err := os.WriteFile(dst, b, 0o600); err != nil {
 			return err
 		}
@@ -214,5 +342,5 @@ func flagValue(args []string, name string) string {
 }
 
 func helpAsked(args []string) bool {
-	return givenFlag(args, "h") || givenFlag(args, "help") || len(args) == 1
+	return givenFlag(args, "h") || givenFlag(args, "help")
 }

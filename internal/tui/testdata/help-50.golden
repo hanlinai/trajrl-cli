@@ -1,24 +1,24 @@
-trajrl  entry.example:2222  4 sandboxes
-Keys (the command each runs is shown at the botto…
-  up down j k  move
-  enter        details: show NAME --json
-  n            trajrl new NAME --size SIZE (asks …
-  u            trajrl unlock NAME
-  s            trajrl ssh NAME
-  v            trajrl verify NAME
-  x            trajrl stop NAME
-  r            trajrl start NAME | trajrl restart…
-  d            trajrl rm NAME --yes (once you typ…
-  c            copy the command at the bottom
-  R            refresh now (every 10s anyway)
-  /            filter by name
-  ? esc q      this help, back, quit
+ trajrl   entry.example:2222  4 sandboxes ●2 ◆1 ○1
+━ KEYS ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  u         trajrl unlock NAME
+  s         trajrl ssh NAME
+  v         trajrl verify NAME
+  x         trajrl stop NAME
+  r         trajrl start NAME
+  r         trajrl restart NAME
+  d         trajrl rm NAME --yes
+  n         trajrl new NAME --size SIZE
+  enter     details
+  tab       next pane
+  j k ↑ ↓   move, or scroll the pane in focus
+  /         filter by name
+  c         copy the command at the bottom
+  R         reload now
+  pgup pgdn scroll the results
+  ? esc q   this help, back, quit
 
-Commands (agents use these and trajrl status --js…
+─ COMMANDS ───────────────────────────────────────
   setup         set this machine up
-  status        your sandboxes, and the command t…
-  verify        check a running sandbox from here
 
 
-
-j k scroll  esc back  q quit
+ HELP  j k scroll  esc back  q quit

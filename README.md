@@ -49,8 +49,8 @@ sudo rpm -i trajrl_VERSION_linux_amd64.rpm
 Install scripts (download the binary for your machine, check it against `SHA256SUMS`, install it):
 
 ```
-curl -fsSL https://sandbox.trajrl.com/trajrl/install.sh | sh             # Linux, macOS
-irm https://sandbox.trajrl.com/trajrl/install.ps1 | iex                  # Windows PowerShell
+curl -fsSL https://trajrl.com/trajrl/install.sh | sh                     # Linux, macOS
+irm https://trajrl.com/trajrl/install.ps1 | iex                          # Windows PowerShell
 ```
 
 Go (builds from source):

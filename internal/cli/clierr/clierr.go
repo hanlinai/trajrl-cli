@@ -63,6 +63,10 @@ func Code(err error, def int) int {
 // Write says msg, an error, on w: "PROG: msg", or with asJSON the line
 // {"error": msg, "code": code}.
 func Write(w io.Writer, prog string, asJSON bool, code int, msg string) {
+	WriteNext(w, prog, asJSON, code, msg, "")
+}
+
+func WriteNext(w io.Writer, prog string, asJSON bool, code int, msg, next string) {
 	if !asJSON {
 		fmt.Fprintf(w, "%s: %s\n", prog, msg)
 		return
@@ -72,7 +76,8 @@ func Write(w io.Writer, prog string, asJSON bool, code int, msg string) {
 	enc.Encode(struct {
 		Error string `json:"error"`
 		Code  int    `json:"code"`
-	}{strings.TrimSpace(msg), code})
+		Next  string `json:"next,omitempty"`
+	}{strings.TrimSpace(msg), code, next})
 }
 
 // WantsJSON tells whether args, before a "--", hold --json (or -json,

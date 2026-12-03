@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 
 	"github.com/hanlinai/trajrl-cli/internal/ownerkey"
 )
@@ -38,4 +39,21 @@ func refusedQuote(w io.Writer, res *ownerkey.Outcome, err error) {
 		return
 	}
 	fmt.Fprintf(w, "%s%s\n", RefusedQuotePrefix, b)
+}
+
+// saveRefusedQuote writes the raw quote of an unlock that ended refused to
+// path (0600), when -save-refused-quote named one: a review of the refusal
+// reads it with attest.Inspect, which tells a genuine quote from a platform
+// that is not UpToDate from a forged one, as the printed values cannot.
+// Output only, like refusedQuote: trajrl only, and a failed write is said
+// but changes nothing about the refusal. A quote that matched a launch policy
+// was not refused (a GPU boot refused on its NVIDIA evidence, or its GPU model
+// or count, after it): it is not kept, so no review classifies it.
+func saveRefusedQuote(path string, res *ownerkey.Outcome, err error) {
+	if path == "" || err == nil || res == nil || res.Released || res.RawQuote == nil || res.Quote != nil && res.Quote.Policy != "" || ownerkey.Tool == "sbxkey" {
+		return
+	}
+	if werr := os.WriteFile(path, res.RawQuote, 0o600); werr != nil {
+		fmt.Fprintf(os.Stderr, "  could not save the refused quote: %v\n", werr)
+	}
 }

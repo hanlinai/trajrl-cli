@@ -65,15 +65,21 @@ var rehearsalHostKey func(name string) string
 // colleague's sandbox shared with you (NAME-OWNER), the one its owner gave
 // you (known-hosts --import, shared.go).
 func sshCmd(args []string) int {
-	if len(args) < 2 || strings.HasPrefix(args[1], "-") {
-		return fail(2, "usage: %s ssh NAME [-- ARGS...]", prog)
+	name, rest := "", args[1:]
+	if len(rest) > 0 && rest[0] != "--" {
+		if strings.HasPrefix(rest[0], "-") {
+			return fail(2, "usage: %s ssh [NAME] [-- ARGS...]", prog)
+		}
+		name, rest = rest[0], rest[1:]
 	}
-	name, rest := args[1], args[2:]
 	if len(rest) > 0 {
 		if rest[0] != "--" {
-			return fail(2, "usage: %s ssh NAME [-- ARGS...]", prog)
+			return fail(2, "usage: %s ssh [NAME] [-- ARGS...]", prog)
 		}
 		rest = rest[1:]
+	}
+	if name == "" {
+		name = currentOrExit()
 	}
 	if !ownerkey.ValidName(name) {
 		return fail(2, "%q is not a sandbox name", name)

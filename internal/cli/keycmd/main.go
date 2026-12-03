@@ -223,6 +223,8 @@ type opts struct {
 	pin                               sshPin
 	// json: -json was given (trajrl's new, start, unlock).
 	json bool
+	// saveRefused: -save-refused-quote, trajrl's new, start, unlock.
+	saveRefused string
 }
 
 // DefaultDir is sbxkey's own directory: $SBXKEY_DIR, or sbxkey in the
@@ -277,44 +279,7 @@ func MainWith(args []string, opt Options) {
 		fs.SetOutput(io.Discard)
 		fs.Usage = func() {}
 	}
-	var parsed func()
-	fs.StringVar(&o.dir, "dir", defaultDir(), "where the key file, the state and known_hosts are")
-	fs.StringVar(&o.passFile, "passphrase-file", "", "a file only you can read holding the key file's passphrase (default: asked on the terminal)")
-	if cmd == "restore" {
-		fs.StringVar(&o.from, "from", "", "the disk key file the website gave you (JSON with recovery_phrase), or a file holding the phrase (default: asked on the terminal)")
-	}
-	if jsonFlag {
-		fs.BoolVar(&o.json, "json", false, "print the result as one JSON object on stdout (the account for people goes to stderr)")
-	}
-	if boot {
-		fs.StringVar(&o.entry, "entry", "", "the platform's SSH entry point, host:port")
-		fs.StringVar(&o.entryKey, "entry-key", "", "the entry point's SSH host key as the platform publishes it")
-		fs.StringVar(&o.keyFile, "i", "", "your SSH private key file (default: your SSH agent)")
-		fs.Var(&o.policies, "policy", "a launch policy you accept (JSON); several may be given, one must match in full")
-		fs.StringVar(&o.authorizedKeys, "authorized-keys", "", "authorized_keys for root at the first boot (default: the key used for the entry point)")
-		fs.StringVar(&o.setupScript, "setup-script", "", "a script run once after the first boot")
-		fs.StringVar(&o.image, "image", "", "the sandbox's own image, REGISTRY/REPO@sha256:... (by digest; pulled and checked by the TD at its first boot)")
-		fs.StringVar(&o.registryAuth, "registry-auth", "", "a file holding USER:PASSWORD for the image's registry (sent to the TD with the first boot only)")
-		fs.Var(&o.env, "env", "KEY=VALUE, set at the first boot for login shells (/etc/environment) and services (systemd DefaultEnvironment); repeatable")
-		fs.Uint64Var(&o.acceptOlder, "accept-older", 0, "accept an older disk at exactly this boot epoch (a snapshot you restored on purpose; a refused start names the number)")
-		fs.Uint64Var(&o.acceptNewer, "accept-newer", 0, "accept a newer disk at exactly this boot epoch (started from another machine of yours; a refused start names the number)")
-		if cmd != "new" {
-			fs.BoolVar(&o.firstBoot, "first-boot", false, "accept a first boot (a blank disk formatted) for a sandbox that has never booted")
-			fs.BoolVar(&o.acceptRecovered, "accept-recovered", false, "unlock a copy recovered after its host failed without asking (its notice is shown)")
-		}
-		// Taken by start and unlock too, to be refused there by name.
-		fs.StringVar(&o.prompt.text, "prompt", "", "(new) a task for a coding agent, started at the first boot")
-		fs.StringVar(&o.prompt.file, "prompt-file", "", "(new) the task from a file")
-		fs.StringVar(&o.prompt.agent, "agent", "", "(new, with -prompt) claude, codex or pi (default claude)")
-		fs.StringVar(&o.prompt.provider, "agent-provider", "", "(new, with -prompt, -agent pi) the provider of pi's key (default anthropic)")
-		fs.BoolVar(&o.prompt.noKey, "no-agent-key", false, "(new, with -prompt) put no key in the sandbox; add one later")
-		fs.Var(&o.knownHosts, "known-host", "a host name to pin the SSH host key for (default: the sandbox's name)")
-		fs.DurationVar(&o.wait, "wait", ownerkey.PreambleWait, "how long to wait for the platform to hand over the TD's connection")
-		if rehearsalFlags != nil {
-			parsed = rehearsalFlags(fs)
-		}
-	}
-	sshPinFlags(fs, &o, cmd)
+	parsed := defineFlags(fs, &o, cmd, boot, jsonFlag)
 	var pos []string
 	if opt.ArgsAfterName && (cmd == "start" || cmd == "unlock") {
 		var err error
@@ -370,6 +335,117 @@ func MainWith(args []string, opt Options) {
 	if err != nil {
 		die(err)
 	}
+}
+
+func defineFlags(fs *flag.FlagSet, o *opts, cmd string, boot, jsonFlag bool) (parsed func()) {
+	fs.StringVar(&o.dir, "dir", defaultDir(), "where the key file, the state and known_hosts are")
+	fs.StringVar(&o.passFile, "passphrase-file", "", "a file only you can read holding the key file's passphrase (default: asked on the terminal)")
+	if cmd == "restore" {
+		fs.StringVar(&o.from, "from", "", "the disk key file the website gave you (JSON with recovery_phrase), or a file holding the phrase (default: asked on the terminal)")
+	}
+	if jsonFlag {
+		fs.BoolVar(&o.json, "json", false, "print the result as one JSON object on stdout (the account for people goes to stderr)")
+		fs.StringVar(&o.saveRefused, "save-refused-quote", "", "write the raw quote of a refused unlock to FILE (for a review of the refusal)")
+	}
+	if boot {
+		fs.StringVar(&o.entry, "entry", "", "the platform's SSH entry point, host:port")
+		fs.StringVar(&o.entryKey, "entry-key", "", "the entry point's SSH host key as the platform publishes it")
+		fs.StringVar(&o.keyFile, "i", "", "your SSH private key file (default: your SSH agent)")
+		fs.Var(&o.policies, "policy", "a launch policy you accept (JSON); several may be given, one must match in full")
+		fs.StringVar(&o.authorizedKeys, "authorized-keys", "", "authorized_keys for root at the first boot (default: the key used for the entry point)")
+		fs.StringVar(&o.setupScript, "setup-script", "", "a script run once after the first boot")
+		fs.StringVar(&o.image, "image", "", "the sandbox's own image, REGISTRY/REPO@sha256:... (by digest; pulled and checked by the TD at its first boot)")
+		fs.StringVar(&o.registryAuth, "registry-auth", "", "a file holding USER:PASSWORD for the image's registry (sent to the TD with the first boot only)")
+		fs.Var(&o.env, "env", "KEY=VALUE, set at the first boot for login shells (/etc/environment) and services (systemd DefaultEnvironment); repeatable")
+		fs.Uint64Var(&o.acceptOlder, "accept-older", 0, "accept an older disk at exactly this boot epoch (a snapshot you restored on purpose; a refused start names the number)")
+		fs.Uint64Var(&o.acceptNewer, "accept-newer", 0, "accept a newer disk at exactly this boot epoch (started from another machine of yours; a refused start names the number)")
+		if cmd != "new" {
+			fs.BoolVar(&o.firstBoot, "first-boot", false, "accept a first boot (a blank disk formatted) for a sandbox that has never booted")
+			fs.BoolVar(&o.acceptRecovered, "accept-recovered", false, "unlock a copy recovered after its host failed without asking (its notice is shown)")
+		}
+		// Taken by start and unlock too, to be refused there by name.
+		fs.StringVar(&o.prompt.text, "prompt", "", "(new) a task for a coding agent, started at the first boot")
+		fs.StringVar(&o.prompt.file, "prompt-file", "", "(new) the task from a file")
+		fs.StringVar(&o.prompt.agent, "agent", "", "(new, with -prompt) claude, codex or pi (default claude)")
+		fs.StringVar(&o.prompt.provider, "agent-provider", "", "(new, with -prompt, -agent pi) the provider of pi's key (default anthropic)")
+		fs.BoolVar(&o.prompt.noKey, "no-agent-key", false, "(new, with -prompt) put no key in the sandbox; add one later")
+		fs.Var(&o.knownHosts, "known-host", "a host name to pin the SSH host key for (default: the sandbox's name)")
+		fs.DurationVar(&o.wait, "wait", ownerkey.PreambleWait, "how long to wait for the platform to hand over the TD's connection")
+		if rehearsalFlags != nil {
+			parsed = rehearsalFlags(fs)
+		}
+	}
+	sshPinFlags(fs, o, cmd)
+	return parsed
+}
+
+// NameOfNew is the NAME among new's args (args[0] is "new"), "" if there
+// is none, and its place: after trajrl's own flags, where the platform's
+// begin.
+func NameOfNew(args []string) (string, int) {
+	fs := newFlags()
+	i := 1
+	for i < len(args) {
+		a := args[i]
+		if a == "--" {
+			if i+1 < len(args) {
+				return args[i+1], i + 1
+			}
+			return "", i + 1
+		}
+		if len(a) < 2 || a[0] != '-' {
+			return a, i
+		}
+		name, _, hasVal := strings.Cut(strings.TrimLeft(a, "-"), "=")
+		f := fs.Lookup(name)
+		if f == nil {
+			return "", i
+		}
+		if b, ok := f.Value.(interface{ IsBoolFlag() bool }); hasVal || ok && b.IsBoolFlag() {
+			i++
+		} else {
+			i += 2
+		}
+	}
+	return "", min(i, len(args))
+}
+
+func newFlags() *flag.FlagSet {
+	var o opts
+	fs := flag.NewFlagSet("new", flag.ContinueOnError)
+	defineFlags(fs, &o, "new", true, true)
+	return fs
+}
+
+func NameAfterFlags(args []string) string {
+	name, at := NameOfNew(args)
+	if name != "" {
+		return ""
+	}
+	fs := newFlags()
+	for i := at; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			if i+1 < len(args) {
+				return args[i+1]
+			}
+			return ""
+		}
+		if len(a) < 2 || a[0] != '-' {
+			return a
+		}
+		f, _, hasVal := strings.Cut(strings.TrimLeft(a, "-"), "=")
+		if hasVal || entryFlags[f] {
+			continue
+		}
+		if fl := fs.Lookup(f); fl != nil {
+			if b, ok := fl.Value.(interface{ IsBoolFlag() bool }); ok && b.IsBoolFlag() {
+				continue
+			}
+		}
+		i++
+	}
+	return ""
 }
 
 // parseFailed ends the command on a flag the flag set refused: only with
@@ -788,9 +864,13 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 	// The account's signed statement of keys (#65, keys.go), at every
 	// unlock: the TD applies it if a key it trusts signed it.
 	statement := unlockStatement(entry, o.dir, name, os.Stderr)
+	size := view.Size
+	if s := sizeFromEntryArgs(entryArgs); isNew && s != "" {
+		size = s
+	}
 	u := &ownerkey.Unlock{Verifier: v, Master: m, State: st, Name: name, SandboxID: sbID, New: isNew, FirstBoot: o.firstBoot,
 		AuthorizedKeys: authorized, SetupScript: setup, Image: o.image, RegistryAuth: registryAuth, AcceptOlder: o.acceptOlder, AcceptNewer: o.acceptNewer, KnownHosts: o.pinHosts(name, domain),
-		WebNames: names, KeyStatement: statement}
+		WebNames: names, KeyStatement: statement, Size: size}
 	res, err := u.Serve(conn)
 	if err == nil {
 		syncSSHPins(o, st, name, domain)
@@ -854,6 +934,7 @@ func report(name string, res *ownerkey.Outcome, err error, o *opts) {
 	}
 	// The refused quote's own values, for trajrl (refused.go): output only.
 	refusedQuote(os.Stderr, res, err)
+	saveRefusedQuote(o.saveRefused, res, err)
 	if res.Released && res.Mode != proto.ModeTDX {
 		// Only a binary built with the tag "rehearsal" gets here.
 		fmt.Printf("%s (%s): NO QUOTE, NOT VERIFIED: the disk secret was sent WITHOUT ATTESTATION (evidence mode %s).\n", name, res.SandboxID, res.Mode)
@@ -863,6 +944,9 @@ func report(name string, res *ownerkey.Outcome, err error, o *opts) {
 		if q != nil {
 			fmt.Printf("  platform %s (TDX module %s, quoting enclave %s); policy %q\n  MRTD  %s\n", q.PlatformTCB, q.ModuleTCBStatus, q.QETCBStatus, q.Policy, q.MRTD)
 		}
+	}
+	if res.Released && res.GPU != nil {
+		fmt.Printf("  GPU: %s\n", res.GPU.Summary())
 	}
 	for _, n := range res.Notes {
 		fmt.Println("  note:", n)

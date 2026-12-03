@@ -20,13 +20,14 @@ const stateWaitingForKey = "waiting for its owner's key"
 
 func init() {
 	handlers["status"] = statusCmd
-	handlers["tui"] = tuiCmd
+	handlers["dashboard"] = dashboardCmd
+	handlers["tui"] = dashboardCmd
 }
 
 // statusCmd is "status [--json]": the entry point's "ls --json" merged
 // with this machine's records, and the command to run next, under the
 // platform's notices (whoami --json) if it has any. The screen (trajrl
-// tui) shows the same data, without the notices.
+// dashboard) shows the same data, without the notices.
 func statusCmd(args []string) int {
 	fs := flag.NewFlagSet(prog+" status", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "print the status as JSON")
@@ -69,11 +70,25 @@ func statusCmd(args []string) int {
 	if !st.Configured {
 		return fail(code, "%s", st.Message)
 	}
+	defer func() {
+		for _, s := range st.Sandboxes {
+			if s.Next == st.Next {
+				return
+			}
+		}
+		if st.Next != "" {
+			fmt.Println("\nnext: " + st.Next)
+		}
+	}()
 	for _, n := range st.Notices {
 		fmt.Println("Notice: " + n)
 	}
 	if len(st.Notices) > 0 {
 		fmt.Println()
+	}
+	if len(st.Sandboxes) == 0 && st.Next != "" {
+		fmt.Printf("No sandboxes at %s.\n", st.Entry)
+		return 0
 	}
 	if len(st.Sandboxes) == 0 {
 		fmt.Printf("No sandboxes at %s. Make one with: %s new NAME\n", st.Entry, prog)
@@ -115,7 +130,7 @@ func loadStatus() (tui.Status, error) {
 	c, err := loadConfig()
 	if err != nil {
 		if strings.Contains(err.Error(), "is not set up") {
-			return tui.Status{Message: err.Error(), Sandboxes: []tui.Sandbox{}}, nil
+			return withSetup(tui.Status{Message: err.Error(), Sandboxes: []tui.Sandbox{}}), nil
 		}
 		return tui.Status{}, err
 	}
@@ -168,5 +183,36 @@ func loadStatus() (tui.Status, error) {
 		}
 		st.Sandboxes = append(st.Sandboxes, s)
 	}
-	return st, nil
+	return withSetup(st), nil
+}
+
+func withSetup(st tui.Status) tui.Status {
+	cfg, c := checkConfig()
+	key, keyOK := checkSSHKey(c)
+	entry := check{"entry", "ok", c.Entry + " answered with the pinned host key", ""}
+	if !st.Configured {
+		chs, _ := checkEntry(c, keyOK, false)
+		entry = chs[0]
+	}
+	pol := checkPolicies()
+	if pol.Status == "warn" && len(publishedPolicies()) > 0 {
+		pol.Fix = ""
+	}
+	st.Setup = []tui.Step{}
+	for _, ch := range []check{cfg, key, entry, pol, checkOwnerKey()} {
+		next := ""
+		if ch.Status != "ok" {
+			next = fixCommand(ch.Fix)
+		}
+		st.Setup = append(st.Setup, tui.Step{Name: ch.Name, Status: ch.Status, Message: ch.Message, Next: next})
+		if st.Next == "" {
+			st.Next = next
+		}
+	}
+	for _, s := range st.Sandboxes {
+		if st.Next == "" {
+			st.Next = s.Next
+		}
+	}
+	return st
 }

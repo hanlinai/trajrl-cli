@@ -20,6 +20,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/hanlinai/trajrl-cli/internal/attest"
+	"github.com/hanlinai/trajrl-cli/internal/gpuattest"
 	"github.com/hanlinai/trajrl-cli/internal/proto"
 )
 
@@ -34,10 +35,9 @@ var (
 	sessionTimeout = 2 * time.Minute
 	// bootTimeout: from the release to the TD's answer. A first boot formats
 	// the disk and copies the base image first.
-	bootTimeout = 2 * time.Hour
+	bootTimeout     = 2 * time.Hour
+	gpuCheckTimeout = 3 * time.Minute
 )
-
-const maxLine = 64 << 10
 
 // Unlock is one unlock of one sandbox: the server side of the guest's boot
 // protocol (internal/guest), run by the owner's tool on the connection the
@@ -48,6 +48,8 @@ type Unlock struct {
 	// it; only a binary built with the tag "rehearsal" can skip it, for a
 	// TD that offers no quote at all (evidence_rehearsal.go).
 	Verifier attest.Verifier
+	GPU      gpuattest.Verifier
+	AnyGPU   bool
 	Master   *Master
 	State    *State
 	// Name is the sandbox's name at the platform; SandboxID is the ID the
@@ -92,12 +94,20 @@ type Unlock struct {
 	// unlock). Sent with every release; the sandbox applies it only if a
 	// key it trusts signed it. Empty: none, the keys stay as they are.
 	KeyStatement string
+	// Size is the sandbox's size: the one asked for at 'new', the
+	// platform's word otherwise. A size named <model>x<n> expects n GPUs.
+	Size string
 }
 
 // Outcome is what an unlock established.
 type Outcome struct {
 	SandboxID string
 	Quote     *attest.Result
+	GPU       *gpuattest.Result
+	// RawQuote is the quote bytes the TD sent, kept whether or not they
+	// verified: a review of a refusal reads them (attest.Inspect). Output
+	// only; no decision looks at it. Nil when the TD sent none.
+	RawQuote []byte
 	// Mode is the evidence the secret was released on: proto.ModeTDX, a
 	// verified quote, in every normal build. Only a binary built with the
 	// tag "rehearsal" can release on proto.ModeDev (no quote at all).
@@ -118,6 +128,8 @@ type Outcome struct {
 // errRefused is the only detail the TD is told on a refusal; the owner's
 // tool reports the cause to the owner.
 const errRefused = "key release refused"
+
+var ErrTDSilent = errors.New("the TD closed or went silent")
 
 // selfSigned makes the session's TLS certificate. Nothing pins it: the TD
 // relies on the binding of its quote to this session's exporter, which this
@@ -145,7 +157,7 @@ func selfSigned() (tls.Certificate, error) {
 func readMsg(r *bufio.Reader, want ...string) (*proto.Msg, error) {
 	line, err := r.ReadSlice('\n')
 	if err != nil {
-		return nil, fmt.Errorf("the TD closed or went silent while %s was due: %w", strings.Join(want, " or "), err)
+		return nil, fmt.Errorf("%w while %s was due: %w", ErrTDSilent, strings.Join(want, " or "), err)
 	}
 	var m proto.Msg
 	if json.Unmarshal(line, &m) != nil {
@@ -180,6 +192,9 @@ func (u *Unlock) Serve(raw net.Conn) (*Outcome, error) {
 	if len(u.KeyStatement) > proto.MaxKeyStatement {
 		return out, fmt.Errorf("the key statement has %d bytes, more than %d", len(u.KeyStatement), proto.MaxKeyStatement)
 	}
+	if t, ok := u.Verifier.(*attest.TDX); ok && u.Size != "" {
+		u.Verifier = t.PreferFor(proto.SizeGPUs(u.Size), proto.SizeModel(u.Size))
+	}
 	cert, err := selfSigned()
 	if err != nil {
 		return out, err
@@ -204,7 +219,7 @@ func (u *Unlock) Serve(raw net.Conn) (*Outcome, error) {
 	if err != nil {
 		return out, err
 	}
-	r := bufio.NewReaderSize(c, maxLine)
+	r := bufio.NewReaderSize(c, proto.MaxLine)
 
 	hello, err := readMsg(r, proto.TypeHello)
 	if err != nil {
@@ -238,13 +253,41 @@ func (u *Unlock) Serve(raw net.Conn) (*Outcome, error) {
 	if err != nil {
 		return out, err
 	}
+	if len(ev.GPUEvidence) > 0 {
+		c.SetDeadline(time.Now().Add(gpuCheckTimeout + time.Minute))
+	}
 	// checkEvidence is verifyQuote in every normal build (evidence.go);
 	// only a binary built with the tag "rehearsal" has another
 	// (evidence_rehearsal.go).
-	mode, res, err := u.checkEvidence(ev, nonce, exporter)
-	out.Quote, out.Mode = res, mode
+	mode, res, gpu, err := u.checkEvidence(ev, nonce, exporter)
+	out.Quote, out.Mode, out.GPU = res, mode, gpu
+	if len(ev.Quote) > 0 {
+		out.RawQuote = ev.Quote
+	}
 	if err != nil {
 		return refuse(err)
+	}
+	if rec != nil && !u.New {
+		if err := rec.checkGPUs(gpu); err != nil {
+			return refuse(err)
+		}
+	}
+	if n := proto.SizeGPUs(u.Size); n > 0 {
+		got, model := 0, ""
+		if gpu != nil {
+			got, model = gpu.Count, gpu.Model
+		}
+		if got != n || gpu != nil && !strings.EqualFold(model, proto.SizeModel(u.Size)) {
+			sent := fmt.Sprint(got)
+			if gpu != nil {
+				sent += " of model " + model
+			}
+			err := fmt.Errorf("%s is of size %s, which has %d GPU(s) of model %s, and this boot sent GPU evidence for %s: the platform booted it as another size", u.Name, u.Size, n, proto.SizeModel(u.Size), sent)
+			if mode != proto.ModeDev || gpu != nil {
+				return refuse(err)
+			}
+			out.Notes = append(out.Notes, "development mode, not refused: "+err.Error())
+		}
 	}
 
 	// Verified: this is a genuine TD of the expected image, launched as this
@@ -349,6 +392,9 @@ func (u *Unlock) Serve(raw net.Conn) (*Outcome, error) {
 		return refuse(fmt.Errorf("the TD reported boot epoch %d; your record is at %d, which allows no such answer", next, rec.Epoch))
 	}
 	rec.Provisioned, rec.Epoch, rec.Policy = true, next, pol
+	if gpu != nil {
+		rec.GPUs, rec.GPUModel, rec.NVSwitches = gpu.Count, gpu.Model, gpu.NVSwitches
+	}
 	if err := u.State.Put(*rec, false); err != nil {
 		return refuse(fmt.Errorf("the boot epoch could not be recorded, so the boot is not confirmed: %w", err))
 	}
@@ -369,18 +415,51 @@ func (u *Unlock) Serve(raw net.Conn) (*Outcome, error) {
 // attested TDX boot whose quote the owner's verifier accepts, bound to this
 // sandbox, this challenge and this TLS session. There is no unattested path
 // here, for any sandbox.
-func (u *Unlock) verifyQuote(ev *proto.Msg, nonce, exporter []byte) (string, *attest.Result, error) {
+func (u *Unlock) verifyQuote(ctx context.Context, ev *proto.Msg, nonce, exporter []byte) (string, *attest.Result, error) {
 	if ev.Mode != proto.ModeTDX {
 		return "", nil, fmt.Errorf("the TD offered evidence of mode %.40q; only an attested TDX boot is unlocked", ev.Mode)
 	}
 	rd := proto.ReportData(u.SandboxID, nonce, exporter)
-	ctx, cancel := context.WithTimeout(context.Background(), sessionTimeout/2)
+	if len(ev.GPUEvidence) > 0 || ev.GPU != nil {
+		var g proto.GPU
+		if ev.GPU != nil {
+			g = *ev.GPU
+		}
+		rd = proto.ReportDataGPU(u.SandboxID, nonce, exporter, proto.GPUDigest(ev.GPUEvidence, g))
+	}
+	ctx, cancel := context.WithTimeout(ctx, sessionTimeout/2)
 	res, err := u.Verifier.Verify(ctx, ev.Quote, rd, u.SandboxID)
 	cancel()
 	if err != nil {
 		return "", res, fmt.Errorf("the TD's quote does not verify: %w", err)
 	}
 	return proto.ModeTDX, res, nil
+}
+
+func (u *Unlock) checkContext(ev *proto.Msg) (context.Context, context.CancelFunc) {
+	if len(ev.GPUEvidence) > 0 {
+		return context.WithTimeout(context.Background(), gpuCheckTimeout)
+	}
+	return context.WithTimeout(context.Background(), sessionTimeout/2)
+}
+
+func (u *Unlock) verifyEvidence(ev *proto.Msg, nonce, exporter []byte) (string, *attest.Result, *gpuattest.Result, error) {
+	ctx, cancel := u.checkContext(ev)
+	defer cancel()
+	mode, res, err := u.verifyQuote(ctx, ev, nonce, exporter)
+	if err != nil {
+		return mode, res, nil, err
+	}
+	v := u.GPU
+	if v == nil {
+		v = &gpuattest.NRAS{}
+	}
+	var want gpuattest.Want
+	if res != nil {
+		want = gpuattest.Want{Policy: res.Policy, Count: res.GPUs, Model: res.GPUModel, NVSwitches: res.NVSwitches, Any: u.AnyGPU}
+	}
+	gpu, err := gpuattest.Check(ctx, v, want, ev.GPUEvidence, ev.GPU, nonce, true)
+	return mode, res, gpu, err
 }
 
 func (u *Unlock) firstBoot(c *tls.Conn, enc *json.Encoder, rec *Record, m *proto.Msg, pol string, out *Outcome, firstBootOK bool) (*Outcome, error) {
@@ -417,8 +496,12 @@ func (u *Unlock) firstBoot(c *tls.Conn, enc *json.Encoder, rec *Record, m *proto
 	// before (a sandbox of the same ID made anew).
 	// So does the image it was asked to be made of (#112): its running TD
 	// must show it in RTMR3, which sbxverify -owner-key checks.
-	if err := u.State.Put(Record{ID: u.SandboxID, Name: u.Name, Provisioned: true, Epoch: 1, SSHHostKey: key, Policy: pol,
-		Image: u.Image, ImageDigest: ImageDigestOf(u.Image)}, u.New); err != nil {
+	r := Record{ID: u.SandboxID, Name: u.Name, Provisioned: true, Epoch: 1, SSHHostKey: key, Policy: pol,
+		Image: u.Image, ImageDigest: ImageDigestOf(u.Image)}
+	if out.GPU != nil {
+		r.GPUs, r.GPUModel, r.NVSwitches = out.GPU.Count, out.GPU.Model, out.GPU.NVSwitches
+	}
+	if err := u.State.Put(r, u.New); err != nil {
 		return refuse(fmt.Errorf("the first boot could not be recorded, so it is not confirmed: %w", err))
 	}
 	line, err := u.State.PinHostKey(hosts, key)

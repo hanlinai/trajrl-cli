@@ -1,24 +1,24 @@
-trajrl  entry.example:2222  4 sandboxes
-  NAME STATE           SIZE    NEEDS YOU VERIFIED URL
-› web  waiting for key small   u unlock  no       web.sbx.example
-  api  running         medium            yes      api.sbx.example
-  db   running         large             no       db.sbx.example
-  old  stopped         small             no
+ trajrl   entry.example:2222  4 sandboxes ●2 ◆1 ○1
+━ SANDBOXES 4 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    NAME  STATE            NEXT        SIZE    VERIFIED       URL
+› ◆ web   waiting for key  u unlock    small   —              web.sbx.example   
+  ● api   running                      medium  ✓ 11-19 08:00  api.sbx.example   
+  ● db    running          v verify    large   —              db.sbx.example    
+  ○ old   stopped                      small   —                                
 
+─ web ──────────────────────────────────────────────────────────────────────────
+ ◆ waiting for its owner's key
+   small
+ · not verified here  no host key of it yet: v checks it
+   https://web.sbx.example
 
+ ACTIONS
+  u  trajrl unlock web  ◂ next
+  s  trajrl ssh web
+  v  trajrl verify web
+  x  trajrl stop web
+  r  trajrl restart web
+  d  delete  after you type web; the command shows first
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-next: trajrl unlock web
-enter details  n new  u s v x r d act  c copy  / filter  ? help  q quit
+ next: trajrl unlock web
+ LIST  u unlock  s ssh  v verify  x stop  r restart  d delete  ? help

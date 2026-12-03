@@ -163,7 +163,7 @@ func TestHelpCommand(t *testing.T) {
 		t.Errorf("help verify: %d\n%s", code, out)
 	}
 	out, _, code = trajrl(t, "", "help", "new")
-	if code != 0 || !strings.HasPrefix(out, "  trajrl new [flags] NAME") || !strings.Contains(out, "The platform's new") || !strings.Contains(out, "--setup-script") {
+	if code != 0 || !strings.HasPrefix(out, "  trajrl new [flags] [NAME]") || !strings.Contains(out, "The platform's new") || !strings.Contains(out, "--setup-script") {
 		t.Errorf("help new: %d\n%s", code, out)
 	}
 	if _, errs, code := trajrl(t, "", "help", "nosuch"); code != 2 || !strings.Contains(errs, "not a command") {

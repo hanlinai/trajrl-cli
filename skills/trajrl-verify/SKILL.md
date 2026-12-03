@@ -18,8 +18,9 @@ then accept.
 - **Ask the human first, every time**, and wait for a clear yes, before running anything with one
   of: `rm NAME --yes`, `-accept-older N`, `-accept-newer N`, `-accept-recovered`, `-first-boot`,
   `rollback-accept NAME --yes`. A verdict is never a reason to skip that.
-- **No interactive screen.** Never run `trajrl` with no arguments or `trajrl tui`; `trajrl status
-  --json` says which sandboxes this machine has verified (`verified_host_key`, `last_verified`).
+- **No interactive screen.** Never run `trajrl dashboard` or `trajrl tui`; `trajrl status
+  --json` says which sandboxes this machine has verified (`verified_host_key`, `last_verified`),
+  and its `next` is the command to run next: run it until `next` is empty.
 - A verdict is final. There is no flag that relaxes a check; report what failed instead.
 
 ## Run it

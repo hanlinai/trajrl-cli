@@ -42,6 +42,7 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 
 	"github.com/hanlinai/trajrl-cli/internal/attest"
+	"github.com/hanlinai/trajrl-cli/internal/gpuattest"
 	"github.com/hanlinai/trajrl-cli/internal/proto"
 )
 
@@ -75,6 +76,7 @@ type Target struct {
 	// (ownerkey.State.CheckImage). An error refuses the sandbox; the string
 	// is a line for the report.
 	OwnerImage func(sandboxID, image string) (string, error)
+	GPU        gpuattest.Verifier
 }
 
 // Evidence is what sandbox-attest prints.
@@ -87,7 +89,9 @@ type Evidence struct {
 	// initrd recorded it in /run/tdx-sandbox/image: a digest, or "base".
 	// A sandbox-attest from before #112 leaves it out; it is then read
 	// from that file in the same session.
-	Image string `json:"image,omitempty"`
+	Image       string     `json:"image,omitempty"`
+	GPUEvidence []byte     `json:"gpu_evidence,omitempty"`
+	GPU         *proto.GPU `json:"gpu,omitempty"`
 }
 
 // Report is the outcome of a check that passed.
@@ -115,6 +119,7 @@ type Report struct {
 	Image string
 	// ImageNote is OwnerImage's line about it.
 	ImageNote string
+	GPU       *gpuattest.Result
 	// Rehearsal: REHEARSAL BUILDS ONLY. The sandbox is not a TD and gave
 	// no quote; nothing in this report is attested (rehearsal.go).
 	Rehearsal bool
@@ -156,6 +161,9 @@ func DialEntry(entry, entryKey string, auth []ssh.AuthMethod) (*ssh.Client, erro
 		if a != nil {
 			auth = a
 		}
+	}
+	if _, _, err := net.SplitHostPort(entry); err != nil {
+		entry = net.JoinHostPort(strings.Trim(entry, "[]"), "22")
 	}
 	c, err := ssh.Dial("tcp", entry, &ssh.ClientConfig{User: "owner", Auth: auth, ClientVersion: sshClientVersion(),
 		HostKeyCallback: ssh.FixedHostKey(pinned), Timeout: 20 * time.Second})
@@ -435,6 +443,13 @@ func Check(ctx context.Context, t Target, v Verifier) (*Report, error) {
 	// host key this side's SSH saw. What the sandbox says they were is not
 	// used: a quote over anything else simply does not verify.
 	rd := proto.UserReportData(nonce, rep.HostKey)
+	if len(ev.GPUEvidence) > 0 || ev.GPU != nil {
+		var g proto.GPU
+		if ev.GPU != nil {
+			g = *ev.GPU
+		}
+		rd = proto.UserReportDataGPU(nonce, rep.HostKey, proto.GPUDigest(ev.GPUEvidence, g))
+	}
 	var res *attest.Result
 	if t.OwnerRTMR3 != nil {
 		want, werr := t.OwnerRTMR3(rep.SandboxID, rep.Image)
@@ -459,6 +474,17 @@ func Check(ctx context.Context, t Target, v Verifier) (*Report, error) {
 		if ev.HostKey != "" && ev.HostKey != rep.HostKey {
 			return rep, fmt.Errorf("%w\n  the quote was made for SSH host key %s,\n  but this SSH session was answered with %s:\n  something between you and the sandbox is answering in its place", err, ev.HostKey, rep.HostKey)
 		}
+		return rep, err
+	}
+	gv := t.GPU
+	if gv == nil {
+		gv = &gpuattest.NRAS{}
+	}
+	var want gpuattest.Want
+	if res != nil {
+		want = gpuattest.Want{Policy: res.Policy, Count: res.GPUs, Model: res.GPUModel, NVSwitches: res.NVSwitches}
+	}
+	if rep.GPU, err = gpuattest.Check(ctx, gv, want, ev.GPUEvidence, ev.GPU, nonce, true); err != nil {
 		return rep, err
 	}
 	// The quote verified, and with RTMR3 the image the sandbox named: now

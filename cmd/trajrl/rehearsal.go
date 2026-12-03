@@ -11,9 +11,9 @@
 //     the one trajrl verify -dev-insecure-rehearsal saw
 //     (verifycmd.RehearsalKnownHosts), or else the owner's record of a boot
 //     unlocked without a quote, and says loudly that it is NOT attested;
-//   - trajrl -dev-insecure-rehearsal (or trajrl tui -dev-insecure-rehearsal)
-//     is the screen, whose unlock, start, new and verify then run with
-//     -dev-insecure-rehearsal.
+//   - trajrl dashboard -dev-insecure-rehearsal (or trajrl
+//     -dev-insecure-rehearsal) is the screen, whose unlock, start, new and
+//     verify then run with -dev-insecure-rehearsal.
 
 package main
 
@@ -51,8 +51,8 @@ func init() {
 	rehearsalScreen = func(args []string) []string {
 		switch {
 		case len(args) == 1 && args[0] == rehearsalFlag:
-			args = nil
-		case len(args) == 2 && args[0] == "tui" && args[1] == rehearsalFlag:
+			args = []string{"dashboard"}
+		case len(args) == 2 && (args[0] == "dashboard" || args[0] == "tui") && args[1] == rehearsalFlag:
 			args = args[:1]
 		default:
 			return args

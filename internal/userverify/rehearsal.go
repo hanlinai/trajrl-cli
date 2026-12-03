@@ -19,11 +19,15 @@
 package userverify
 
 import (
+	"context"
+	"encoding/hex"
 	"fmt"
+	"strings"
 	"sync/atomic"
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/hanlinai/trajrl-cli/internal/gpuattest"
 	"github.com/hanlinai/trajrl-cli/internal/proto"
 )
 
@@ -50,5 +54,22 @@ func noQuoteCheck(c *ssh.Client, t Target, rep *Report) (*Report, error) {
 			return rep, err
 		}
 	}
-	return rep, nil
+	nonce, err := hex.DecodeString(rep.Nonce)
+	if err != nil {
+		return rep, err
+	}
+	out, errs, err := run(c, "test -x "+gpuattest.Script+" || exit 0; "+gpuattest.Script+" "+rep.Nonce)
+	if err != nil {
+		return rep, fmt.Errorf("the GPU evidence: %s (%v)", errs, err)
+	}
+	if strings.TrimSpace(string(out)) == "" {
+		return rep, nil
+	}
+	g, err := gpuattest.Summary(out, false)
+	if err != nil {
+		return rep, err
+	}
+	want := gpuattest.Want{Policy: "(none: no quote)", Count: g.Count, Model: g.Model, NVSwitches: g.NVSwitches}
+	rep.GPU, err = gpuattest.Check(context.Background(), gpuattest.StandIn{}, want, out, &g, nonce, false)
+	return rep, err
 }

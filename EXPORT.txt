@@ -1,4 +1,4 @@
-Exported by release/export-owner-tools.sh from hanlinai/trajrl-api, commit 1b55cc1e379f90fb01d66f462cc7dde7b313243d.
+Exported by release/export-owner-tools.sh from hanlinai/trajrl-api, commit c95eb7ccd1e58c95a0b01326c76f8040238b3f4b.
 Module path: github.com/hanlinai/trajrl-cli (was tdxsandbox; import paths are the only change to the copied files).
 
 Test files not exported (they import packages of the service, not of the tools, or a test helper that does):
@@ -18,6 +18,7 @@ Test files not exported (they import packages of the service, not of the tools, 
   internal/attest/ownerkey_image_test.go
   internal/attest/ownerkey_rtmr3_image_test.go
   internal/ownerkey/keystatement_test.go
+  internal/ownerkey/rawquote_test.go
   internal/ownerkey/rename_test.go
   internal/ownerkey/sshpin_test.go
   internal/ownerkey/webnames_test.go

@@ -18,11 +18,16 @@ These hold for every command below, with no exception:
   itself. Pass their paths; leave their contents unopened and unprinted.
 - **Ask the human first, every time**, and wait for a clear yes about this sandbox, before running
   anything with one of: `rm NAME --yes`, `-accept-older N`, `-accept-newer N`,
-  `-accept-recovered`, `-first-boot`, `rollback-accept NAME --yes`. Each one destroys data or
-  accepts a disk the tool would otherwise refuse. Show the human the exact command and the
-  message that suggested it.
-- **No interactive screen.** Never run `trajrl` with no arguments or `trajrl tui` (the screen is for
+  `-accept-recovered`, `-first-boot`, `rollback-accept NAME --yes`, or `new` of a GPU size
+  (`--gpu`, `--size MODELxN`) with `-y`. Each one destroys data, accepts a disk the tool would
+  otherwise refuse, or rents a whole GPU machine by the hour. Show the human the exact command
+  and the message that suggested it; for a GPU size, its price from `trajrl sizes` too.
+- **No interactive screen.** Never run `trajrl dashboard` or `trajrl tui` (the screen is for
   people); read `trajrl status --json`, whose `next` is the command to run next, and run commands.
+- **Run `next` until it is empty.** `trajrl status --json` has a top-level `next` (this machine's
+  `setup` first, then its sandboxes), and a failing command's `--json` error may carry one too.
+  Run it, then read `trajrl status --json` again, until `next` is `""`. Hand it to the human when
+  it needs them: a sign-in in a browser, a passphrase, or a file only they have (`FILE`, `NAME`).
 - **JSON for reading.** Add `--json` to every entry point command (`ls`, `show`, `stop`, ...) and
   parse that; the plain text is for people and changes.
 - Commands that ask for a passphrase (`new`, `start`, `unlock`, `verify -owner`) need the human at

@@ -14,6 +14,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 
+	"github.com/hanlinai/trajrl-cli/internal/gpuattest"
 	"github.com/hanlinai/trajrl-cli/internal/proto"
 )
 
@@ -41,7 +42,25 @@ type Record struct {
 	// first verification records what the TD shows (CheckImage).
 	Image       string    `json:"image,omitempty"`
 	ImageDigest string    `json:"image_digest,omitempty"`
+	GPUs        int       `json:"gpus,omitempty"`
+	GPUModel    string    `json:"gpu_model,omitempty"`
+	NVSwitches  int       `json:"nvswitches,omitempty"`
 	Updated     time.Time `json:"updated"`
+}
+
+func (r *Record) checkGPUs(g *gpuattest.Result) error {
+	if r.GPUs == 0 {
+		return nil
+	}
+	switch {
+	case g == nil:
+		return fmt.Errorf("your record says %s has %d GPU(s) of model %s, and this boot sent no GPU evidence", r.Name, r.GPUs, r.GPUModel)
+	case g.Count != r.GPUs || !strings.EqualFold(g.Model, r.GPUModel):
+		return fmt.Errorf("your record says %s has %d GPU(s) of model %s, and this boot's evidence is for %d of %s", r.Name, r.GPUs, r.GPUModel, g.Count, g.Model)
+	case g.NVSwitches != r.NVSwitches:
+		return fmt.Errorf("your record says %s has %d NVSwitch(es), and this boot's evidence is for %d", r.Name, r.NVSwitches, g.NVSwitches)
+	}
+	return nil
 }
 
 // State is the owner's local, non-secret state: a JSON file next to the key
@@ -190,6 +209,9 @@ func (s *State) Put(r Record, newHostKey bool) error {
 		// kept by a change that does not set one; a first boot sets its own.
 		if r.ImageDigest == "" && r.Image == "" {
 			r.Image, r.ImageDigest = cur.Image, cur.ImageDigest
+		}
+		if r.GPUs == 0 && !newHostKey {
+			r.GPUs, r.GPUModel, r.NVSwitches = cur.GPUs, cur.GPUModel, cur.NVSwitches
 		}
 	}
 	r.Updated = time.Now().UTC().Truncate(time.Second)

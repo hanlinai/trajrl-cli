@@ -67,7 +67,8 @@ for t in $TARGETS; do
 	[ -s "$b" ] || die "$b was not built"
 	# Not one of the strings only the rehearsal build holds
 	# (cmd/trajrl/buildtag_test.go), in any binary.
-	for s in dev-insecure-rehearsal AllowUnattestedRehearsal unattestedRehearsal "NOT FOR ANY REAL USE"; do
+	for s in dev-insecure-rehearsal AllowUnattestedRehearsal unattestedRehearsal "NOT FOR ANY REAL USE" \
+		sandbox-gpu-standin gpuattest.StandIn TRAJRL_REHEARSAL_GPU_TAMPER; do
 		! grep -qaF -- "$s" "$b" || die "$b holds \"$s\": a rehearsal build is never released"
 	done
 	# Nor one of those only the validation build of the TCB exception holds

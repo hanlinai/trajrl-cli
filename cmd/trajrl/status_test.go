@@ -131,48 +131,57 @@ func writeJSON(t *testing.T, path string, v any) {
 	}
 }
 
-// With no arguments and no terminal (an agent, a pipe, CI) trajrl prints
-// its help and exits 0, with no terminal control sequence at all.
+// With no arguments trajrl prints its help and the command to run next
+// and exits 0, in a terminal or not, and never opens the screen.
 func TestNoTUIWithoutTerminal(t *testing.T) {
 	newHome(t, nil)
 	out, errs, code := trajrl(t, "")
-	if code != 0 || !strings.HasPrefix(out, "usage: trajrl COMMAND") || !strings.Contains(out, "trajrl status [--json]") || errs != "" {
+	if code != 0 || !strings.HasPrefix(out, "usage: trajrl COMMAND") || !strings.Contains(out, "trajrl status [--json]") ||
+		!strings.HasSuffix(out, "\nnext: trajrl auth login\n") || errs != "" {
 		t.Errorf("no arguments: %d %q %q", code, out, errs)
 	}
 	if strings.ContainsRune(out+errs, 0x1b) {
 		t.Errorf("an ESC byte in %q", out+errs)
 	}
-	// tui by name refuses without a terminal, and says what to use.
-	out, errs, code = trajrl(t, "", "tui")
-	if code != 2 || out != "" || !strings.Contains(errs, "trajrl status --json") || strings.ContainsRune(errs, 0x1b) {
-		t.Errorf("tui: %d %q %q", code, out, errs)
+	// dashboard (or tui) by name refuses without a terminal, and says what
+	// to use.
+	for _, name := range []string{"dashboard", "tui"} {
+		out, errs, code = trajrl(t, "", name)
+		if code != 2 || out != "" || !strings.Contains(errs, "trajrl status --json") || strings.ContainsRune(errs, 0x1b) {
+			t.Errorf("%s: %d %q %q", name, code, out, errs)
+		}
 	}
 
-	// stdout a terminal and stdin not, or TRAJRL_NO_TUI=1 with both: help
-	// all the same, and no screen (no alternate screen, no cursor moves).
-	// script(1) gives the terminal. Known and left as it is: in a terminal,
-	// Bubble Tea v1's own init (tea_init.go) asks it for its background
-	// colour (OSC 11, then a cursor position report) before trajrl runs,
-	// whatever the command. With no terminal (the cases above) it does not.
+	// In a terminal too: help all the same, and no screen (no alternate
+	// screen, no cursor moves); dashboard on a machine not set up says what
+	// to run, exit 1, and does not open. script(1) gives the terminal.
+	// Known and left as it is: in a terminal, Bubble Tea v1's own init
+	// (tea_init.go) asks it for its background colour (OSC 11, then a
+	// cursor position report) before trajrl runs, whatever the command.
+	// With no terminal (the cases above) it does not.
 	script, err := exec.LookPath("script")
 	if err != nil {
 		t.Skip("no script(1) here for a terminal: the terminal cases are not run")
 	}
 	self, _ := os.Executable()
 	const bubbleTeaInit = "\x1b]11;?\x1b\\\x1b[6n"
-	for _, c := range []struct{ name, sh, env string }{
-		{"stdin not a terminal", "exec " + self + " </dev/null", ""},
-		{"TRAJRL_NO_TUI=1", "exec " + self, "TRAJRL_NO_TUI=1"},
+	for _, c := range []struct {
+		name, sh, want string
+		code           int
+	}{
+		{"a terminal", "exec " + self, "usage: trajrl COMMAND", 0},
+		{"stdin not a terminal", "exec " + self + " </dev/null", "usage: trajrl COMMAND", 0},
+		{"dashboard not set up", "exec " + self + " dashboard", "trajrl: this machine is not set up: run trajrl auth login\r\n", 1},
 	} {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, script, "-qec", c.sh, "/dev/null")
-		cmd.Env = append(os.Environ(), "TRAJRL_TEST_MAIN=1", "TERM=xterm-256color", c.env)
+		cmd.Env = append(os.Environ(), "TRAJRL_TEST_MAIN=1", "TERM=xterm-256color")
 		cmd.Stdin = strings.NewReader("")
-		b, err := cmd.CombinedOutput()
+		b, _ := cmd.CombinedOutput()
 		rest := strings.Replace(string(b), bubbleTeaInit, "", 1)
-		if err != nil || !strings.HasPrefix(rest, "usage: trajrl COMMAND") || strings.ContainsRune(rest, 0x1b) {
-			t.Errorf("%s: %v %q", c.name, err, b)
+		if cmd.ProcessState.ExitCode() != c.code || !strings.HasPrefix(rest, c.want) || strings.ContainsRune(rest, 0x1b) {
+			t.Errorf("%s: exit %d %q", c.name, cmd.ProcessState.ExitCode(), b)
 		}
 	}
 }

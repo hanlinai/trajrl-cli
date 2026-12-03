@@ -36,7 +36,7 @@ EXIT_TRANSPORT = 255
 INSTALL_HINT = (
     "install it: brew install trajrl (after brew tap hanlinai/trajrl-cli "
     "https://github.com/hanlinai/trajrl-cli), "
-    "curl -fsSL https://sandbox.trajrl.com/trajrl/install.sh | sh, "
+    "curl -fsSL https://prod.trajrl.com/trajrl/install.sh | sh, "
     "or scoop install trajrl; or pass trajrl_bin= or set $TRAJRL_BIN"
 )
 

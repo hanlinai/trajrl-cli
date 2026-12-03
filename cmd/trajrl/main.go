@@ -30,7 +30,7 @@ import (
 )
 
 // version is trajrl's version, set here in the source (no -X at build).
-const version = "0.5.0"
+const version = "0.6.0"
 
 const prog = "trajrl"
 
@@ -93,6 +93,12 @@ func run(args []string) int {
 	if args[0] != "sbxkey" && args[0] != "sbxverify" && args[0] != "sbxapi" {
 		jsonMode = clierr.WantsJSON(args)
 	}
+	if strings.ContainsAny(args[0], " \t\n") {
+		// A command is one word: "trajrl 'new web --size h100x2'" would
+		// otherwise reach the entry point as that command line, past
+		// trajrl's own checks (a GPU rental's confirmation among them).
+		return fail(clierr.Usage, "%q is one quoted word, not a command; run it without the quotes: %s %s", args[0], prog, args[0])
+	}
 	h := handlers[args[0]]
 	if h == nil {
 		// Several commands typed on one line are refused here, not sent
@@ -116,7 +122,15 @@ var jsonMode bool
 // fail says err as trajrl, or with --json as one JSON object, and returns
 // status (clierr: 1 failed, 2 usage, 3 needs the owner, 255 transport).
 func fail(status int, format string, a ...any) int {
-	clierr.Write(os.Stderr, prog, jsonMode, status, fmt.Sprintf(format, a...))
+	msg, next := fmt.Sprintf(format, a...), ""
+	if strings.Contains(msg, "is not set up") {
+		next = prog + " auth login"
+	}
+	return failNext(status, next, "%s", msg)
+}
+
+func failNext(status int, next, format string, a ...any) int {
+	clierr.WriteNext(os.Stderr, prog, jsonMode, status, fmt.Sprintf(format, a...), next)
 	return status
 }
 
@@ -187,7 +201,7 @@ func keyCmd(args []string) int {
 // unlock take their flags after NAME too.
 func bootCmd(args []string) int {
 	c := loadConfigOrEmpty()
-	if args[0] != "known-hosts" && !givenFlag(args, "h") && !givenFlag(args, "help") && len(args) > 1 {
+	if args[0] != "known-hosts" && !givenFlag(args, "h") && !givenFlag(args, "help") && (len(args) > 1 || args[0] == "new") {
 		if err := needAccessKey(c, args); err != nil {
 			return fail(1, "%v", err)
 		}
@@ -203,6 +217,11 @@ func bootCmd(args []string) int {
 	// taken off them there), is trajrl's: one object on stdout.
 	o.JSON = args[0] != "known-hosts" && clierr.WantsJSON(args[1:])
 	keycmd.MainWith(args, o)
+	if args[0] == "new" {
+		if name, _ := keycmd.NameOfNew(args); name != "" {
+			setCurrent(name)
+		}
+	}
 	return 0
 }
 
@@ -210,7 +229,7 @@ func bootCmd(args []string) int {
 // source of the pinned key (exec.go).
 func apiCmd(args []string) int {
 	c := loadConfigOrEmpty()
-	apicmd.MainWith(args, apicmd.Options{Prog: prog, Fallback: apiFallback(c), Explain: waitsForKey(c)})
+	apicmd.MainWith(args, apicmd.Options{Prog: prog, Fallback: apiFallback(c), Explain: waitsForKey(c), Current: currentOrExit})
 	return 0
 }
 

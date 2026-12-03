@@ -79,19 +79,6 @@ func newAction(prog, name, size string) Action {
 	return Action{args, Terminal}
 }
 
-// setupAction is the "trajrl setup ..." line pasted on first use: the
-// words of that line, run as they are. Only a setup line is taken.
-func setupAction(prog, line string) (Action, error) {
-	words, err := SplitLine(strings.TrimSpace(line))
-	if err != nil {
-		return Action{}, err
-	}
-	if len(words) < 2 || words[0] != prog || words[1] != "setup" {
-		return Action{}, errors.New("that is not a " + prog + " setup line: copy it from the website's Settings page")
-	}
-	return Action{words, Terminal}, nil
-}
-
 // JoinLine is argv as one shell command line: a word with anything but
 // [A-Za-z0-9@%+=:,./_-] is single-quoted.
 func JoinLine(args []string) string {
@@ -180,4 +167,45 @@ func SplitLine(s string) ([]string, error) {
 		words = append(words, w.String())
 	}
 	return words, nil
+}
+
+func stateKind(s Sandbox) kind {
+	st := strings.ToLower(s.State)
+	switch {
+	case s.WaitingForKey:
+		return kWarn
+	case st == "running":
+		return kOK
+	case st == "stopped":
+		return kOff
+	case strings.Contains(st, "fail") || strings.Contains(st, "error"):
+		return kBad
+	case strings.HasSuffix(strings.Fields(st + " x")[0], "ing"):
+		return kPending
+	}
+	return kUnknown
+}
+
+func blocked(key string, sb Sandbox) string {
+	if !startable(sb.State) {
+		return ""
+	}
+	switch key {
+	case "u", "s", "v", "x":
+		return sb.Name + " is " + strings.SplitN(sb.State, ":", 2)[0] + ": r starts it"
+	}
+	return ""
+}
+
+func nextKey(prog string, sb Sandbox) (string, string) {
+	args, err := SplitLine(sb.Next)
+	if err != nil || len(args) < 2 || args[0] != prog {
+		return "", ""
+	}
+	for _, k := range keyActions {
+		if a, ok := actionFor(prog, k.key, sb); ok && a.Args[1] == args[1] {
+			return k.key, args[1]
+		}
+	}
+	return "", ""
 }

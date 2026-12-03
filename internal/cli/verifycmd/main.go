@@ -53,6 +53,7 @@ import (
 
 	"github.com/hanlinai/trajrl-cli/internal/attest"
 	"github.com/hanlinai/trajrl-cli/internal/cli/clierr"
+	"github.com/hanlinai/trajrl-cli/internal/gpuattest"
 	"github.com/hanlinai/trajrl-cli/internal/ownerkey"
 	"github.com/hanlinai/trajrl-cli/internal/proto"
 	"github.com/hanlinai/trajrl-cli/internal/sbxapi"
@@ -161,6 +162,19 @@ var rehearsalFlags func(fs *flag.FlagSet) (parsed func())
 // (rehearsal.go): it records the host key a check without a quote saw,
 // apart from record's verified keys.
 var rehearsalRecord func(out io.Writer, record, name, sandboxID, hostKey string)
+
+func gpuLines(w io.Writer, g *gpuattest.Result) {
+	if g == nil {
+		return
+	}
+	for i := range g.Cards {
+		fmt.Fprintf(w, "  GPU %-12d %s\n", i, g.CardLine(i))
+	}
+	for i := range g.Switches {
+		fmt.Fprintf(w, "  NVSwitch %-7d %s\n", i, g.SwitchLine(i))
+	}
+	fmt.Fprintf(w, "                   verified by %s\n", g.By)
+}
 
 // imageNote is the report's line about the image check against the
 // owner's record (ownerkey.State.CheckImage).
@@ -366,6 +380,7 @@ func MainWith(args []string, opt Options) {
 		if rep.ImageNote != "" {
 			fmt.Fprintf(out, "  image (not attested) %s\n", rep.ImageNote)
 		}
+		gpuLines(out, rep.GPU)
 		if rehearsalRecord != nil && *record != "" && t.Name != "" && rep.HostKey != "" {
 			rehearsalRecord(out, *record, t.Name, rep.SandboxID, rep.HostKey)
 		}
@@ -396,6 +411,7 @@ func MainWith(args []string, opt Options) {
 	if rep.ImageNote != "" {
 		fmt.Fprintf(out, "  your image       %s\n", rep.ImageNote)
 	}
+	gpuLines(out, rep.GPU)
 	if rep.ToldHostKey != "" && strings.TrimSpace(rep.ToldHostKey) != rep.HostKey {
 		fmt.Fprintf(out, "\n  note: the service lists another host key for this sandbox (%s). The one above is the one the TD vouches for.\n", strings.TrimSpace(rep.ToldHostKey))
 	}

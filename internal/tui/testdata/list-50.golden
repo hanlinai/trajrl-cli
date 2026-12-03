@@ -1,24 +1,24 @@
-trajrl  entry.example:2222  4 sandboxes
-  NAME STATE
-› web  waiting for key
-  api  running
-  db   running
-  old  stopped
+ trajrl   entry.example:2222  4 sandboxes ●2 ◆1 ○1
+━ SANDBOXES 4 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    NAME  STATE            NEXT        SIZE
+› ◆ web   waiting for key  u unlock    small      
+  ● api   running                      medium
+  ● db    running          v verify    large 
+  ○ old   stopped                      small 
 
+─ web ────────────────────────────────────────────
+ ◆ waiting for its owner's key
+   small
+ · not verified here  no host key of it yet: v ch…
+   https://web.sbx.example
 
+ ACTIONS
+  u  trajrl unlock web  ◂ next
+  s  trajrl ssh web
+  v  trajrl verify web
+  x  trajrl stop web
+  r  trajrl restart web
+  d  delete  after you type web; the command show…
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-next: trajrl unlock web
-enter details  n new  u s v x r d act  c copy  / …
+ next: trajrl unlock web
+ LIST  u s v x r d act  ? help

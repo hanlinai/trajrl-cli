@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -87,6 +90,38 @@ func TestRefusedQuote(t *testing.T) {
 		refusedQuote(&b, c.res, c.err)
 		if b.Len() != 0 {
 			t.Errorf("%s: printed %q", name, b.String())
+		}
+	}
+}
+
+// With -save-refused-quote a refused unlock writes the quote bytes the TD
+// sent, for trajrl only and only on a refusal; a released unlock writes
+// nothing.
+func TestSaveRefusedQuote(t *testing.T) {
+	was := ownerkey.Tool
+	defer func() { ownerkey.Tool = was }()
+	ownerkey.Tool = "trajrl"
+	raw := []byte{0x04, 0x00, 0x02, 0x00, 0xff}
+	refusal := errors.New("the TD's quote does not verify")
+	path := filepath.Join(t.TempDir(), "q.bin")
+
+	saveRefusedQuote(path, &ownerkey.Outcome{RawQuote: raw, Released: true}, nil)
+	if _, err := os.Stat(path); err == nil {
+		t.Fatal("a released unlock wrote the quote")
+	}
+	saveRefusedQuote("", &ownerkey.Outcome{RawQuote: raw}, refusal)
+	saveRefusedQuote(path, &ownerkey.Outcome{}, refusal)
+	if _, err := os.Stat(path); err == nil {
+		t.Fatal("wrote a file with no quote")
+	}
+	saveRefusedQuote(path, &ownerkey.Outcome{RawQuote: raw}, refusal)
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, raw) {
+		t.Fatalf("file: %x, %v", got, err)
+	}
+	if runtime.GOOS != "windows" {
+		if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
+			t.Errorf("mode %v", fi.Mode().Perm())
 		}
 	}
 }

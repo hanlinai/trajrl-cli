@@ -149,10 +149,6 @@ func TestScreens(t *testing.T) {
 			keys(m, "enter")
 			golden(t, "detail"+sfx, m.View())
 		})
-		t.Run("first-use"+sfx, func(t *testing.T) {
-			m, _, _ := newModel(t, Status{Message: "this machine is not set up"}, w, 24)
-			golden(t, "first-use"+sfx, m.View())
-		})
 		t.Run("help"+sfx, func(t *testing.T) {
 			m, _, _ := newModel(t, fixedStatus(), w, 24)
 			keys(m, "?")
@@ -251,7 +247,6 @@ func TestNoActionKeys(t *testing.T) {
 	if len(r.ran) != 0 {
 		t.Errorf("ran %q", r.lines())
 	}
-	// Not set up: only the pasted setup line runs.
 	m, r, _ = newModel(t, Status{}, 80, 24)
 	keys(m, "u", "v", "enter")
 	if len(r.ran) != 0 {
@@ -277,26 +272,6 @@ func TestCopy(t *testing.T) {
 	keys(m, "u", "c")
 	if !strings.Contains(m.View(), "not copied: no clipboard") {
 		t.Errorf("a failed copy is not said:\n%s", m.View())
-	}
-}
-
-func TestFirstUseRunsTheSetupLine(t *testing.T) {
-	line := `trajrl setup -entry entry.example:2222 -entry-key 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB+x/y='`
-	m, r, _ := newModel(t, Status{Message: "not set up"}, 80, 24)
-	keys(m, line, "enter")
-	want := []string{"trajrl", "setup", "-entry", "entry.example:2222", "-entry-key", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB+x/y="}
-	if len(r.ran) != 1 || strings.Join(r.ran[0].Args, "\x00") != strings.Join(want, "\x00") || r.ran[0].Mode != Terminal {
-		t.Fatalf("ran %#v", r.ran)
-	}
-	if r.ran[0].Line() != line {
-		t.Errorf("shown as %q, pasted %q", r.ran[0].Line(), line)
-	}
-	for _, bad := range []string{"trajrl rm web --yes", "ssh entry setup", "trajrl setup $(curl x)", "trajrl setup -entry x; rm -rf ~", "trajrl setup 'open"} {
-		m, r, _ := newModel(t, Status{Message: "not set up"}, 80, 24)
-		keys(m, bad, "enter")
-		if len(r.ran) != 0 {
-			t.Errorf("%q ran %q", bad, r.lines())
-		}
 	}
 }
 
@@ -339,8 +314,7 @@ func TestResultsPanel(t *testing.T) {
 	}
 }
 
-// A load that fails keeps the last list and says why; it is never the
-// first-use screen.
+// A load that fails keeps the last list and says why.
 func TestLoadError(t *testing.T) {
 	m, _, _ := newModel(t, fixedStatus(), 80, 24)
 	m.Update(statusMsg{err: errors.New("the entry point: connection refused")})

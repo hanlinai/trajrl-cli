@@ -58,6 +58,9 @@ type Policy struct {
 	// of the service TDs bound to this TD (e.g. a migration TD). Unset means
 	// none may be bound: the field must be zero.
 	MRServiceTD string `json:"mr_service_td,omitempty"`
+	GPUs        int    `json:"gpus,omitempty"`
+	GPUModel    string `json:"gpu_model,omitempty"`
+	NVSwitches  int    `json:"nvswitches,omitempty"`
 }
 
 type policyBytes struct {
@@ -106,6 +109,12 @@ func (p *Policy) decode() (*policyBytes, error) {
 	}
 	if b.attrs[0]&1 != 0 {
 		return nil, errors.New("policy td_attributes has the DEBUG bit set")
+	}
+	if p.GPUs < 0 || (p.GPUs > 0) != (p.GPUModel != "") {
+		return nil, errors.New("policy gpus and gpu_model go together: the number of GPUs a TD of this policy has, and their model")
+	}
+	if p.NVSwitches < 0 || (p.NVSwitches > 0 && p.GPUs == 0) {
+		return nil, errors.New("policy nvswitches is the number of NVSwitches a TD of this policy has with its GPUs: none without gpus")
 	}
 	return &b, nil
 }
@@ -167,7 +176,10 @@ type Result struct {
 	ModuleAdvisoryIDs []string `json:"tdx_module_advisory_ids,omitempty"`
 	QETCBStatus       string   `json:"qe_tcb_status,omitempty"`
 	// Policy names the launch policy the quote matched, on acceptance.
-	Policy string `json:"policy,omitempty"`
+	Policy     string `json:"policy,omitempty"`
+	GPUs       int    `json:"gpus,omitempty"`
+	GPUModel   string `json:"gpu_model,omitempty"`
+	NVSwitches int    `json:"nvswitches,omitempty"`
 	// FMSPC is the platform family the collateral was issued for.
 	FMSPC string `json:"fmspc,omitempty"`
 	HwID  string `json:"hw_id,omitempty"`
@@ -372,6 +384,21 @@ func describe(raw []byte, quote any) *Result {
 	return r
 }
 
+func (v *TDX) PreferFor(gpus int, model string) *TDX {
+	var fit, rest []*Policy
+	for _, p := range append([]*Policy{v.Policy}, v.Also...) {
+		if p != nil && p.GPUs == gpus && (gpus == 0 || strings.EqualFold(p.GPUModel, model)) {
+			fit = append(fit, p)
+		} else {
+			rest = append(rest, p)
+		}
+	}
+	all := append(fit, rest...)
+	c := *v
+	c.Policy, c.Also = all[0], all[1:]
+	return &c
+}
+
 var intelQEVendorID = []byte{0x93, 0x9a, 0x72, 0x33, 0xf7, 0x9c, 0x4c, 0xa9, 0x94, 0x0a, 0x0d, 0xb3, 0x95, 0x7f, 0x06, 0x07}
 
 const upToDate = string(pcs.TcbComponentStatusUpToDate)
@@ -448,7 +475,7 @@ func (v *TDX) verify(ctx context.Context, raw []byte, reportData [64]byte, sandb
 	for i, p := range policies {
 		err := checkPolicy(quote, body, decoded[i], p.BindMRConfigID, reportData, sandboxID, rtmr3)
 		if err == nil {
-			res.Policy = p.Name
+			res.Policy, res.GPUs, res.GPUModel, res.NVSwitches = p.Name, p.GPUs, p.GPUModel, p.NVSwitches
 			return res, nil
 		}
 		if len(policies) == 1 {
@@ -557,6 +584,15 @@ func (v *TDX) moduleTCB(body tdBody, lvl pcs.TcbLevel, info *pcs.TcbInfo, res *R
 	}
 	res.TCBException = tolerated
 	return nil
+}
+
+// IsDebugTD reports whether hex TD_ATTRIBUTES (as in Result) has DEBUG set, by
+// the bit checkPolicy refuses. A value that is not 8 bytes of hex counts as
+// debug too, as checkPolicy refuses the two alike: callers that only describe a
+// refusal must never read a malformed field as a clean one.
+func IsDebugTD(tdAttributes string) bool {
+	a, err := hex.DecodeString(tdAttributes)
+	return err != nil || len(a) != 8 || a[0]&1 != 0
 }
 
 // checkPolicy compares an authenticated quote with the launch policy and with

@@ -1,15 +1,11 @@
 package tui
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/charmbracelet/bubbles/textinput"
-	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
@@ -68,6 +64,10 @@ type showMsg struct {
 
 type tickMsg struct{}
 
+type spinMsg struct{}
+
+type followMsg struct{ name string }
+
 type screen int
 
 const (
@@ -84,13 +84,20 @@ const (
 	inNewName
 	inNewSize
 	inDelete
-	inSetup
 )
+
+type result struct {
+	line string
+	done bool
+	end  string
+	k    kind
+	out  string
+}
 
 // Model is the screen's state. Its Update and View are Bubble Tea's.
 type Model struct {
 	o  Options
-	st styles
+	st theme
 
 	w, h int
 
@@ -106,6 +113,7 @@ type Model struct {
 	detail     []byte
 	detailErr  string
 	off        int // scroll of the details and help
+	shows      map[string][]byte
 
 	input   inputKind
 	ti      textinput.Model
@@ -113,19 +121,21 @@ type Model struct {
 	delName string
 
 	current string // the command line at the bottom
+	hint    string
 	msg     string // one line: what happened
-	msgErr  bool
+	msgKind kind
 
-	panel      viewport.Model
-	panelOn    bool
-	panelTitle string
-	running    int
+	results  []result
+	panelOn  bool
+	panelFoc bool
+	poff     int
+	running  int
 	// checked is the last line of this session's "verify NAME", by name.
 	checked map[string]string
-}
 
-type styles struct {
-	header, sel, colHead, warn, ok, bad, dim, cmd lipgloss.Style
+	frame    int
+	spinning bool
+	quitting bool
 }
 
 // New is the screen with nothing loaded yet; Init loads it.
@@ -137,23 +147,16 @@ func New(o Options) *Model {
 	if r == nil {
 		r = lipgloss.DefaultRenderer()
 	}
-	m := &Model{o: o, w: 80, h: 24, checked: map[string]string{}}
-	m.st = styles{
-		header:  r.NewStyle().Bold(true),
-		sel:     r.NewStyle().Reverse(true),
-		colHead: r.NewStyle().Faint(true),
-		warn:    r.NewStyle().Foreground(lipgloss.Color("3")).Bold(true),
-		ok:      r.NewStyle().Foreground(lipgloss.Color("2")),
-		bad:     r.NewStyle().Foreground(lipgloss.Color("1")),
-		dim:     r.NewStyle().Faint(true),
-		cmd:     r.NewStyle().Foreground(lipgloss.Color("6")),
-	}
+	m := &Model{o: o, w: 80, h: 24, checked: map[string]string{}, shows: map[string][]byte{}}
+	m.st = newTheme(r)
 	m.ti = textinput.New()
-	m.panel = viewport.New(m.w, 6)
+	m.ti.PromptStyle = m.st.accentBold
+	m.ti.Cursor.Style = m.st.accent
+	m.ti.PlaceholderStyle = m.st.muted
 	return m
 }
 
-func (m *Model) Init() tea.Cmd { return tea.Batch(m.load(), m.tick()) }
+func (m *Model) Init() tea.Cmd { return tea.Batch(m.load(), m.tick(), m.spin()) }
 
 func (m *Model) load() tea.Cmd {
 	return func() tea.Msg {
@@ -166,11 +169,40 @@ func (m *Model) tick() tea.Cmd {
 	return tea.Tick(m.o.Every, func(time.Time) tea.Msg { return tickMsg{} })
 }
 
+func (m *Model) spin() tea.Cmd {
+	if m.spinning || !m.busy() {
+		return nil
+	}
+	m.spinning = true
+	return tea.Tick(120*time.Millisecond, func(time.Time) tea.Msg { return spinMsg{} })
+}
+
+func (m *Model) busy() bool {
+	if !m.loaded || m.running > 0 {
+		return true
+	}
+	for _, s := range m.status.Sandboxes {
+		if stateKind(s) == kPending {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Model) show(name string) tea.Cmd {
 	return func() tea.Msg {
 		raw, err := m.o.Show(name)
 		return showMsg{name, raw, err}
 	}
+}
+
+func (m *Model) follow() tea.Cmd {
+	s := m.selected()
+	if !(m.wide() || m.stacked(m.bodyH())) || m.scr != scrList || s == nil || m.shows[s.Name] != nil {
+		return nil
+	}
+	name := s.Name
+	return tea.Tick(300*time.Millisecond, func(time.Time) tea.Msg { return followMsg{name} })
 }
 
 // visible are the sandboxes the filter lets through.
@@ -225,18 +257,28 @@ func (m *Model) setSel(i int) {
 	if i < len(v) {
 		m.selName = v[i].Name
 	}
-	m.current = ""
+	m.current, m.hint = "", ""
 }
 
 func (m *Model) say(err bool, format string, a ...any) {
-	m.msg, m.msgErr = fmt.Sprintf(format, a...), err
+	k := kNone
+	if err {
+		k = kBad
+	}
+	m.sayK(k, format, a...)
 }
+
+func (m *Model) sayK(k kind, format string, a ...any) {
+	m.msg, m.msgKind = fmt.Sprintf(format, a...), k
+}
+
+func (m *Model) wide() bool { return m.w >= 100 && m.h >= 16 }
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.w, m.h = msg.Width, msg.Height
-		return m, nil
+		return m, m.follow()
 	case statusMsg:
 		if msg.err != nil {
 			m.loadErr = msg.err.Error()
@@ -250,19 +292,25 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				sel = i
 			}
 		}
-		cur := m.current
+		cur, hint := m.current, m.hint
 		m.setSel(sel)
-		m.current = cur
-		if !m.status.Configured && m.input == inNone {
-			return m, m.ask(inSetup, "setup> ", "")
-		}
-		if m.status.Configured && m.input == inSetup {
-			m.input = inNone
-		}
-		return m, nil
+		m.current, m.hint = cur, hint
+		return m, tea.Batch(m.spin(), m.follow())
 	case tickMsg:
 		return m, tea.Batch(m.load(), m.tick())
+	case spinMsg:
+		m.spinning = false
+		m.frame++
+		return m, m.spin()
+	case followMsg:
+		if s := m.selected(); s != nil && s.Name == msg.name && m.shows[msg.name] == nil && m.scr == scrList {
+			return m, m.show(msg.name)
+		}
+		return m, nil
 	case showMsg:
+		if msg.err == nil {
+			m.shows[msg.name] = msg.raw
+		}
 		if msg.name == m.detailName {
 			m.detail, m.detailErr = msg.raw, ""
 			if msg.err != nil {
@@ -274,7 +322,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.done(msg)
 	case tea.KeyMsg:
 		if msg.String() == "ctrl+c" {
-			return m, tea.Quit
+			return m, m.quit()
 		}
 		if m.input != inNone {
 			return m, m.key(msg)
@@ -289,19 +337,41 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *Model) quit() tea.Cmd {
+	if m.running > 0 && !m.quitting {
+		m.quitting = true
+		m.sayK(kWarn, "%d command still running: q or ctrl+c again quits anyway", m.running)
+		return nil
+	}
+	return tea.Quit
+}
+
+func ending(d DoneMsg) (string, kind) {
+	switch {
+	case d.Err != nil:
+		return d.Err.Error(), kBad
+	case d.Code == -1 || d.Code == 130:
+		return "interrupted", kOff
+	case d.Code != 0:
+		return fmt.Sprintf("exit status %d", d.Code), kBad
+	}
+	return "exit status 0", kOK
+}
+
 // done is an action's command ended: say so, and load the list again.
 func (m *Model) done(d DoneMsg) tea.Cmd {
 	line := d.Action.Line()
-	end := fmt.Sprintf("exit status %d", d.Code)
-	if d.Err != nil {
-		end = d.Err.Error()
-	}
+	end, k := ending(d)
 	if d.Action.Mode == Background {
 		m.running--
 		out := strings.TrimRight(d.Output, "\n")
-		m.panelTitle = "$ " + line + "  (" + end + ")"
-		m.panel.SetContent(out)
-		m.panel.GotoTop()
+		for i := len(m.results) - 1; i >= 0; i-- {
+			if r := &m.results[i]; r.line == line && !r.done {
+				r.done, r.end, r.k, r.out = true, end, k, out
+				break
+			}
+		}
+		m.poff = 0
 		if len(d.Action.Args) == 3 && d.Action.Args[1] == "verify" {
 			last := ""
 			for _, l := range strings.Split(out, "\n") {
@@ -312,8 +382,14 @@ func (m *Model) done(d DoneMsg) tea.Cmd {
 			m.checked[d.Action.Args[2]] = fmt.Sprintf("%s (%s)", last, end)
 		}
 	}
-	m.say(d.Code != 0 || d.Err != nil, "%s: %s", line, end)
-	cmds := []tea.Cmd{m.load()}
+	if m.running == 0 {
+		m.quitting = false
+	}
+	if d.Action.Mode == Terminal || !m.panelOn {
+		m.sayK(k, "%s: %s", line, end)
+	}
+	m.shows = map[string][]byte{}
+	cmds := []tea.Cmd{m.load(), m.follow()}
 	if m.scr == scrDetail {
 		cmds = append(cmds, m.show(m.detailName))
 	}
@@ -338,10 +414,13 @@ func (m *Model) run(a Action) tea.Cmd {
 	if a.Mode == Background {
 		m.running++
 		m.panelOn = true
-		m.panelTitle = "$ " + m.current + "  (running)"
-		m.panel.SetContent("")
+		m.poff = 0
+		m.results = append(m.results, result{line: m.current, k: kPending})
+		if len(m.results) > 20 {
+			m.results = m.results[len(m.results)-20:]
+		}
 	}
-	return m.o.Runner.Run(a)
+	return tea.Batch(m.o.Runner.Run(a), m.spin())
 }
 
 func (m *Model) ask(k inputKind, prompt, value string) tea.Cmd {
@@ -356,19 +435,19 @@ func (m *Model) ask(k inputKind, prompt, value string) tea.Cmd {
 func (m *Model) key(k tea.KeyMsg) tea.Cmd {
 	switch k.String() {
 	case "esc":
-		if m.input == inSetup {
-			return nil
-		}
 		if m.input == inFilter {
 			m.filter = ""
 			m.setSel(0)
 		}
 		if m.input == inDelete {
-			m.say(false, "not deleted")
+			m.sayK(kOff, "not deleted")
+		}
+		if m.input == inNewName || m.input == inNewSize {
+			m.sayK(kOff, "no new sandbox")
 		}
 		m.input = inNone
 		m.ti.Blur()
-		return nil
+		return m.follow()
 	case "enter":
 		v := strings.TrimSpace(m.ti.Value())
 		kind := m.input
@@ -378,13 +457,14 @@ func (m *Model) key(k tea.KeyMsg) tea.Cmd {
 		case inFilter:
 			m.filter = v
 			m.setSel(0)
+			return m.follow()
 		case inNewName:
 			if v == "" {
-				m.say(false, "no new sandbox")
+				m.sayK(kOff, "no new sandbox")
 				return nil
 			}
 			m.newName = v
-			return m.ask(inNewSize, "size (enter: the default)> ", "")
+			return m.ask(inNewSize, "size › ", "")
 		case inNewSize:
 			return m.run(newAction(m.o.Prog, m.newName, v))
 		case inDelete:
@@ -393,13 +473,6 @@ func (m *Model) key(k tea.KeyMsg) tea.Cmd {
 				return nil
 			}
 			return m.run(deleteAction(m.o.Prog, m.delName))
-		case inSetup:
-			a, err := setupAction(m.o.Prog, v)
-			if err != nil {
-				m.say(true, "%v", err)
-				return m.ask(inSetup, "setup> ", v)
-			}
-			return m.run(a)
 		}
 		return nil
 	}
@@ -412,60 +485,84 @@ func (m *Model) key(k tea.KeyMsg) tea.Cmd {
 	return c
 }
 
+func (m *Model) open() tea.Cmd {
+	s := m.selected()
+	if s == nil {
+		return nil
+	}
+	m.scr, m.off, m.panelFoc = scrDetail, 0, false
+	m.detailName, m.detail, m.detailErr = s.Name, m.shows[s.Name], ""
+	return m.show(s.Name)
+}
+
 // press is a key on the list, the details or the help.
 func (m *Model) press(k string) tea.Cmd {
+	if k != "q" {
+		m.quitting = false
+	}
 	switch k {
 	case "q":
-		return tea.Quit
+		return m.quit()
 	case "?":
-		m.scr, m.off = scrHelp, 0
+		m.scr, m.off, m.panelFoc = scrHelp, 0, false
 		return nil
 	case "esc", "backspace":
-		if m.scr != scrList {
+		switch {
+		case m.panelFoc:
+			m.panelFoc = false
+		case m.scr != scrList:
 			m.scr, m.off = scrList, 0
-			return nil
-		}
-		if m.panelOn {
+			return m.follow()
+		case m.panelOn:
 			m.panelOn = false
-			return nil
-		}
-		if m.filter != "" {
+		case m.filter != "":
 			m.filter = ""
 			m.setSel(0)
+			return m.follow()
 		}
 		return nil
+	case "tab", "shift+tab":
+		return m.cycle(k == "shift+tab")
 	case "up", "k":
-		if m.scr == scrList {
+		switch {
+		case m.panelFoc:
+			m.poff = max(0, m.poff-1)
+		case m.scr == scrList:
 			m.setSel(m.sel - 1)
-		} else if m.off > 0 {
+			return m.follow()
+		case m.off > 0:
 			m.off--
 		}
 		return nil
 	case "down", "j":
-		switch m.scr {
-		case scrList:
+		switch {
+		case m.panelFoc:
+			m.poff++
+		case m.scr == scrList:
 			m.setSel(m.sel + 1)
-		case scrHelp:
+			return m.follow()
+		case m.scr == scrHelp:
 			m.off = min(m.off+1, max(0, len(m.helpLines())-1))
-		case scrDetail:
-			m.off = min(m.off+1, max(0, len(m.detailLines())-1))
+		case m.scr == scrDetail:
+			m.off = min(m.off+1, max(0, len(m.detailLines(m.detailW()))-1))
 		}
 		return nil
 	case "pgup":
-		m.panel.ViewUp()
+		m.poff = max(0, m.poff-3)
 		return nil
 	case "pgdown":
-		m.panel.ViewDown()
+		m.poff += 3
 		return nil
 	case "R":
-		m.say(false, "refreshing")
+		m.sayK(kPending, "refreshing")
 		return m.load()
 	case "c":
 		line := m.current
 		if line == "" {
-			if t := m.target(); t != nil {
-				line = t.Next
-			}
+			line = m.hint
+		}
+		if t := m.target(); line == "" && t != nil {
+			line = t.Next
 		}
 		if line == "" {
 			m.say(true, "no command to copy")
@@ -475,7 +572,7 @@ func (m *Model) press(k string) tea.Cmd {
 			m.say(true, "not copied: %v", err)
 			return nil
 		}
-		m.say(false, "copied: %s", line)
+		m.sayK(kOK, "copied: %s", line)
 		return nil
 	}
 	if m.scr == scrHelp || !m.loaded || !m.status.Configured {
@@ -483,10 +580,8 @@ func (m *Model) press(k string) tea.Cmd {
 	}
 	switch k {
 	case "enter":
-		if s := m.selected(); s != nil && m.scr == scrList {
-			m.scr, m.off = scrDetail, 0
-			m.detailName, m.detail, m.detailErr = s.Name, nil, ""
-			return m.show(s.Name)
+		if m.scr == scrList {
+			return m.open()
 		}
 		return nil
 	case "/":
@@ -495,375 +590,65 @@ func (m *Model) press(k string) tea.Cmd {
 		}
 		return nil
 	case "n":
-		return m.ask(inNewName, "name of the new sandbox> ", "")
+		if s := m.status.Blocking(); s != nil {
+			m.current, m.hint = "", s.Next
+			m.say(true, "%s", s.Message)
+			return nil
+		}
+		return m.ask(inNewName, "name › ", "")
 	case "d":
 		if t := m.target(); t != nil {
 			m.delName = t.Name
 			m.current = ""
-			return m.ask(inDelete, fmt.Sprintf("type %s to delete it for good> ", t.Name), "")
+			return m.ask(inDelete, fmt.Sprintf("type %s to delete it for good › ", t.Name), "")
 		}
 		return nil
 	}
 	if t := m.target(); t != nil {
 		if a, ok := actionFor(m.o.Prog, k, *t); ok {
+			if why := blocked(k, *t); why != "" {
+				m.current, m.hint = "", ""
+				m.sayK(kWarn, "not run: %s", why)
+				return nil
+			}
 			return m.run(a)
 		}
 	}
 	return nil
 }
 
-// --- the view ----------------------------------------------------------------
-
-func (m *Model) View() string {
-	var top []string
-	head := m.o.Prog
-	switch {
-	case !m.loaded:
-	case !m.status.Configured:
-		head += "  not set up"
-	default:
-		head += fmt.Sprintf("  %s  %d sandboxes", m.status.Entry, len(m.status.Sandboxes))
-		if m.filter != "" {
-			head += fmt.Sprintf("  filter %q", m.filter)
-		}
-		if m.running > 0 {
-			head += fmt.Sprintf("  %d running", m.running)
-		}
+func (m *Model) cycle(back bool) tea.Cmd {
+	if m.scr == scrHelp || !m.loaded {
+		return nil
 	}
-	top = append(top, m.st.header.Render(cut(head, m.w)))
-
-	foot := m.footer()
-	var panel []string
-	if m.panelOn && m.scr == scrList {
-		ph := 6
-		if m.h < 20 {
-			ph = max(2, m.h/4)
-		}
-		m.panel.Width, m.panel.Height = m.w, ph
-		panel = append(panel, m.st.dim.Render(cut("── "+m.panelTitle+" ", m.w)))
-		panel = append(panel, strings.Split(m.panel.View(), "\n")...)
+	panes := []string{"list", "detail"}
+	if m.panelOn {
+		panes = append(panes, "results")
 	}
-	bodyH := m.h - len(top) - len(panel) - len(foot)
-	var body []string
+	at := 0
 	switch {
-	case m.scr == scrHelp:
-		body = scroll(m.helpLines(), m.off, bodyH)
-	case !m.loaded && m.loadErr != "":
-		body = []string{"The list could not be loaded (below). R tries again."}
-	case !m.loaded:
-		body = []string{"loading..."}
-	case !m.status.Configured:
-		body = m.firstUse()
+	case m.panelFoc:
+		at = 2
 	case m.scr == scrDetail:
-		body = scroll(m.detailLines(), m.off, bodyH)
-	default:
-		body = m.list(bodyH)
+		at = 1
 	}
-	lines := append(top, body...)
-	for len(lines) < m.h-len(panel)-len(foot) {
-		lines = append(lines, "")
-	}
-	lines = lines[:max(0, m.h-len(panel)-len(foot))]
-	lines = append(lines, panel...)
-	lines = append(lines, foot...)
-	return strings.Join(lines, "\n")
-}
-
-// footer is three lines: the question asked or what happened, the
-// command line, the keys.
-func (m *Model) footer() []string {
-	var a string
-	switch {
-	case m.input != inNone:
-		m.ti.Width = max(1, m.w-lipgloss.Width(m.ti.Prompt)-1)
-		a = m.ti.View()
-	case m.loadErr != "":
-		a = m.st.bad.Render(cut(m.loadErr, m.w))
-	case m.msg != "":
-		s := m.st.dim
-		if m.msgErr {
-			s = m.st.bad
-		}
-		a = s.Render(cut(m.msg, m.w))
-	}
-	var b string
-	switch {
-	case m.current != "":
-		b = m.st.cmd.Render(cut("$ "+m.current, m.w))
-	default:
-		if t := m.target(); t != nil && t.Next != "" && m.loaded && m.status.Configured {
-			b = m.st.cmd.Render(cut("next: "+t.Next, m.w))
-		}
-	}
-	var keys string
-	switch {
-	case m.loaded && !m.status.Configured && m.scr != scrHelp:
-		keys = "enter run  ctrl+c quit"
-	case m.scr == scrHelp:
-		keys = "j k scroll  esc back  q quit"
-	case m.scr == scrDetail:
-		keys = "u s v x r d act  c copy  j k scroll  esc back  ? help  q quit"
-	default:
-		keys = "enter details  n new  u s v x r d act  c copy  / filter  ? help  q quit"
-	}
-	return []string{a, b, m.st.dim.Render(cut(keys, m.w))}
-}
-
-// list is the list of sandboxes in h lines: the columns of the spec, only
-// name and state below 60 columns.
-func (m *Model) list(h int) []string {
-	var out []string
-	if m.loadErr != "" && len(m.status.Sandboxes) == 0 {
-		return []string{"The list could not be loaded (below). R tries again."}
-	}
-	v := m.visible()
-	if len(v) == 0 {
-		if m.filter != "" {
-			return []string{fmt.Sprintf("No sandbox matches %q. Esc clears the filter.", m.filter)}
-		}
-		return []string{"No sandboxes yet. n makes one."}
-	}
-	wide := m.w >= 60
-	nameW, stateW := 4, 5
-	for _, s := range v {
-		nameW = max(nameW, lipgloss.Width(s.Name))
-		stateW = max(stateW, lipgloss.Width(shownState(s)))
-	}
-	nameW, stateW = min(nameW, 16), min(stateW, 20)
-	const sizeW, needW, verW = 7, 9, 8
-	urlW := m.w - 2 - nameW - stateW - sizeW - needW - verW - 5
-	row := func(name, state, size, need, ver, url string) string {
-		if !wide {
-			return fmt.Sprintf("%-*s %s", nameW, cut(name, nameW), cut(state, max(1, m.w-3-nameW)))
-		}
-		return fmt.Sprintf("%-*s %-*s %-*s %-*s %-*s %s", nameW, cut(name, nameW), stateW, cut(state, stateW),
-			sizeW, cut(size, sizeW), needW, need, verW, ver, cut(url, max(0, urlW)))
-	}
-	out = append(out, m.st.colHead.Render(strings.TrimRight("  "+row("NAME", "STATE", "SIZE", "NEEDS YOU", "VERIFIED", "URL"), " ")))
-	first := 0
-	if m.sel >= h-1 {
-		first = m.sel - (h - 2)
-	}
-	for i := first; i < len(v) && len(out) < h; i++ {
-		s := v[i]
-		need, ver := "", "no"
-		if s.WaitingForKey {
-			need = "u unlock"
-		}
-		if s.VerifiedHostKey {
-			ver = "yes"
-		}
-		line := strings.TrimRight(row(s.Name, shownState(s), s.Size, need, ver, strings.TrimPrefix(s.URL, "https://")), " ")
-		if i == m.sel {
-			out = append(out, m.st.sel.Render(cut("› "+line, m.w)))
-			continue
-		}
-		line = "  " + line
-		if s.WaitingForKey {
-			line = m.st.warn.Render(cut(line, m.w))
-		}
-		out = append(out, cut(line, m.w))
-	}
-	return out
-}
-
-// shownState is the state as the list shows it, shorter where it is long.
-func shownState(s Sandbox) string {
-	if s.WaitingForKey {
-		return "waiting for key"
-	}
-	return s.State
-}
-
-// detailLines are "show NAME --json"'s fields, what this machine verified
-// and the actions.
-func (m *Model) detailLines() []string {
-	name := m.detailName
-	t := m.target()
-	out := []string{m.st.header.Render(name)}
-	if t.VerifiedHostKey {
-		when := ""
-		if t.LastVerified != nil {
-			when = ", last " + t.LastVerified.Local().Format("2006-01-02 15:04")
-		}
-		out = append(out, "  verified here: yes, its host key is on record"+when)
+	if back {
+		at = (at + len(panes) - 1) % len(panes)
 	} else {
-		out = append(out, "  verified here: no host key of it yet (v)")
+		at = (at + 1) % len(panes)
 	}
-	if c := m.checked[name]; c != "" {
-		out = append(out, "  this session: "+c)
-	}
-	out = append(out, "", m.st.header.Render("Actions"))
-	for _, k := range keyActions {
-		line := ""
-		if a, ok := actionFor(m.o.Prog, k.key, *t); ok {
-			line = m.withFlags(a).Line()
-		} else if k.key == "d" {
-			line = deleteAction(m.o.Prog, name).Line() + "  (once you type " + name + ")"
+	switch panes[at] {
+	case "list":
+		m.panelFoc = false
+		m.scr, m.off = scrList, 0
+		return m.follow()
+	case "detail":
+		m.panelFoc = false
+		if m.scr != scrDetail {
+			return m.open()
 		}
-		out = append(out, fmt.Sprintf("  %s  %s", k.key, line))
+	case "results":
+		m.panelFoc = true
 	}
-	out = append(out, "", m.st.header.Render("show "+name+" --json"))
-	switch {
-	case m.detailErr != "":
-		out = append(out, m.st.bad.Render("  "+m.detailErr))
-	case m.detail == nil:
-		out = append(out, "  loading...")
-	default:
-		for _, kv := range fields(m.detail) {
-			out = append(out, fmt.Sprintf("  %-12s %s", kv[0], kv[1]))
-		}
-	}
-	for i := range out {
-		out[i] = cut(out[i], m.w)
-	}
-	return out
-}
-
-// fields are the top-level fields of a JSON object, in the order a person
-// reads them first, then the others by name; values as JSON, strings bare.
-func fields(raw []byte) [][2]string {
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &obj); err != nil {
-		return [][2]string{{"(not JSON)", strings.TrimSpace(string(raw))}}
-	}
-	order := []string{"name", "id", "state", "reason", "size", "vcpus", "memory_gib", "disk_gib", "image", "created", "https_url", "public", "domains", "ssh_command", "recovered", "notice", "tags", "comment"}
-	rank := map[string]int{}
-	for i, k := range order {
-		rank[k] = i + 1
-	}
-	keys := make([]string, 0, len(obj))
-	for k := range obj {
-		keys = append(keys, k)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		ri, rj := rank[keys[i]], rank[keys[j]]
-		switch {
-		case ri != 0 && rj != 0:
-			return ri < rj
-		case ri != 0 || rj != 0:
-			return ri != 0
-		}
-		return keys[i] < keys[j]
-	})
-	var out [][2]string
-	for _, k := range keys {
-		v := obj[k]
-		var s string
-		if json.Unmarshal(v, &s) != nil {
-			var b bytes.Buffer
-			if json.Compact(&b, v) == nil {
-				s = b.String()
-			} else {
-				s = string(v)
-			}
-		}
-		out = append(out, [2]string{k, strings.ReplaceAll(s, "\n", " ")})
-	}
-	return out
-}
-
-func (m *Model) helpLines() []string {
-	p := m.o.Prog
-	sb := Sandbox{Name: "NAME", State: "running"}
-	stopped := Sandbox{Name: "NAME", State: "stopped"}
-	line := func(k string) string { a, _ := actionFor(p, k, sb); return a.Line() }
-	start, _ := actionFor(p, "r", stopped)
-	out := []string{
-		m.st.header.Render("Keys") + " (the command each runs is shown at the bottom first)",
-		"  up down j k  move",
-		"  enter        details: show NAME --json",
-		"  n            " + newAction(p, "NAME", "SIZE").Line() + " (asks both)",
-		"  u            " + line("u"),
-		"  s            " + line("s"),
-		"  v            " + line("v"),
-		"  x            " + line("x"),
-		"  r            " + start.Line() + " | " + line("r"),
-		"  d            " + deleteAction(p, "NAME").Line() + " (once you type NAME)",
-		"  c            copy the command at the bottom",
-		"  R            refresh now (every 10s anyway)",
-		"  /            filter by name",
-		"  ? esc q      this help, back, quit",
-		"",
-		m.st.header.Render("Commands") + " (agents use these and " + p + " status --json, not this screen)",
-	}
-	for _, c := range m.o.Commands {
-		out = append(out, fmt.Sprintf("  %-13s %s", c.Name, c.Help))
-	}
-	out = append(out, "", fmt.Sprintf("Every other command is the entry point's: %s ls, %s show NAME --json.", p, p))
-	for i := range out {
-		out[i] = cut(out[i], m.w)
-	}
-	return out
-}
-
-func (m *Model) firstUse() []string {
-	p := m.o.Prog
-	var out []string
-	for _, para := range []string{
-		"Welcome to " + p + ".",
-		"",
-		"This machine is not set up yet. Quit and sign in, in a terminal:",
-		"",
-		"  " + p + " auth login",
-		"",
-		"Or paste the line under \"Entry point\" on the website's Settings page below and press enter.",
-	} {
-		if strings.HasPrefix(para, "  ") {
-			out = append(out, cut(para, m.w))
-			continue
-		}
-		out = append(out, wrap(para, m.w)...)
-	}
-	return out
-}
-
-// --- text --------------------------------------------------------------------
-
-// cut is s in at most w columns, "…" where it was cut.
-func cut(s string, w int) string {
-	if w <= 0 {
-		return ""
-	}
-	if lipgloss.Width(s) <= w {
-		return s
-	}
-	r := []rune(s)
-	for len(r) > 0 && lipgloss.Width(string(r))+1 > w {
-		r = r[:len(r)-1]
-	}
-	return string(r) + "…"
-}
-
-// wrap breaks text into lines of at most w columns at spaces.
-func wrap(s string, w int) []string {
-	if s == "" {
-		return []string{""}
-	}
-	var out []string
-	line := ""
-	for _, word := range strings.Fields(s) {
-		switch {
-		case line == "":
-			line = word
-		case lipgloss.Width(line)+1+lipgloss.Width(word) <= w:
-			line += " " + word
-		default:
-			out = append(out, cut(line, w))
-			line = word
-		}
-	}
-	return append(out, cut(line, w))
-}
-
-// scroll is h lines of lines from off.
-func scroll(lines []string, off, h int) []string {
-	if off > len(lines)-1 {
-		off = max(0, len(lines)-1)
-	}
-	lines = lines[off:]
-	if len(lines) > h {
-		lines = lines[:max(0, h)]
-	}
-	return lines
+	return nil
 }

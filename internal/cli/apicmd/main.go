@@ -100,10 +100,13 @@ type Options struct {
 	// reached; an error with clierr.NeedsOwner (it waits for its owner's
 	// key) makes the exit status 3. nil: no more is known.
 	Explain func(name string) error
+	Current func() string
 }
 
 // fallback is this run's Options.Fallback.
 var fallback func(name string) (pin, host string, err error)
+
+var current func() string
 
 const usage = `usage:
   sbxapi exec [flags] NAME -- COMMAND [ARG...]
@@ -255,6 +258,7 @@ func MainWith(args []string, opt Options) {
 	}
 	fallback = opt.Fallback
 	explain = opt.Explain
+	current = opt.Current
 	asJSON = trajrl() && clierr.WantsJSON(args)
 	if len(args) < 1 {
 		fmt.Fprintln(os.Stderr, usage)
@@ -287,6 +291,9 @@ func execCmd(ctx context.Context, args []string) int {
 	stdin := fs.Bool("stdin", false, "send this program's standard input to the command (read whole, before it starts)")
 	jsonFlag(fs, "print the command's output as NDJSON on stdout, the in-sandbox API's own lines: {\"stdout\": BASE64}, {\"stderr\": BASE64}, last {\"exit_code\": N}")
 	pos, cmd := parse(fs, args)
+	if len(pos) == 0 && len(cmd) > 0 && current != nil {
+		pos = []string{current()}
+	}
 	if len(pos) != 1 || len(cmd) == 0 {
 		usageError("usage: " + prog + " exec [flags] NAME -- COMMAND [ARG...]")
 	}
@@ -391,7 +398,11 @@ func cpCmd(ctx context.Context, args []string) {
 	}
 	remote := func(s string) (string, string, bool) {
 		n, p, ok := strings.Cut(s, ":")
-		return n, p, ok && strings.HasPrefix(p, "/")
+		ok = ok && strings.HasPrefix(p, "/")
+		if ok && n == "" && current != nil {
+			n = current()
+		}
+		return n, p, ok
 	}
 	if name, path, ok := remote(pos[1]); ok {
 		f, err := os.Open(pos[0])

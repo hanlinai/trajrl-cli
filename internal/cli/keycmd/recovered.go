@@ -91,6 +91,6 @@ func openUnlock(entry *ssh.Client, name string, isNew bool, c recoveredCheck, wa
 		}
 	}
 	fmt.Fprintf(c.errw, "Waiting for %s's TD (up to %v)...\n", name, wait)
-	conn, id, err := ownerkey.OpenUnlock(entry, name, wait)
+	conn, id, err := ownerkey.OpenUnlock(entry, name, wait, c.errw)
 	return conn, id, view, err
 }

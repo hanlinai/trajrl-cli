@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"regexp"
 )
@@ -59,6 +60,9 @@ type Msg struct {
 	Nonce     []byte `json:"nonce,omitempty"`      // challenge
 	Mode      string `json:"mode,omitempty"`       // evidence, release
 	Quote     []byte `json:"quote,omitempty"`      // evidence
+
+	GPUEvidence []byte `json:"gpu_evidence,omitempty"` // evidence
+	GPU         *GPU   `json:"gpu,omitempty"`          // evidence
 
 	DiskSecret     []byte `json:"disk_secret,omitempty"`     // release
 	Provisioned    bool   `json:"provisioned,omitempty"`     // release
@@ -138,6 +142,57 @@ func ReportData(sandboxID string, nonce, exporter []byte) [64]byte {
 	lp(h, []byte(sandboxID))
 	lp(h, nonce)
 	lp(h, exporter)
+	var out [64]byte
+	copy(out[:], h.Sum(nil))
+	return out
+}
+
+type GPU struct {
+	Count      int    `json:"count"`
+	Model      string `json:"model"`
+	CC         string `json:"cc"`
+	Devtools   string `json:"devtools"`
+	NVSwitches int    `json:"nvswitches,omitempty"`
+}
+
+const (
+	GPUOn        = "on"
+	GPUOff       = "off"
+	GPUUnchecked = "unchecked"
+	GPUPPCIe     = "ppcie"
+
+	MaxLine        = 1 << 20
+	MaxGPUEvidence = 512 << 10
+)
+
+func GPUDigest(evidence []byte, gpu GPU) [32]byte {
+	b, _ := json.Marshal(gpu)
+	h := sha256.New()
+	lp(h, evidence)
+	lp(h, b)
+	var out [32]byte
+	copy(out[:], h.Sum(nil))
+	return out
+}
+
+func ReportDataGPU(sandboxID string, nonce, exporter []byte, gpu [32]byte) [64]byte {
+	h := sha512.New()
+	lp(h, []byte("tdx-sandbox-kbs/v1/report-data-gpu"))
+	lp(h, []byte(sandboxID))
+	lp(h, nonce)
+	lp(h, exporter)
+	lp(h, gpu[:])
+	var out [64]byte
+	copy(out[:], h.Sum(nil))
+	return out
+}
+
+func UserReportDataGPU(nonce []byte, hostKey string, gpu [32]byte) [64]byte {
+	h := sha512.New()
+	lp(h, []byte("tdx-sandbox/v1/owner-attestation-gpu"))
+	lp(h, nonce)
+	lp(h, []byte(hostKey))
+	lp(h, gpu[:])
 	var out [64]byte
 	copy(out[:], h.Sum(nil))
 	return out

@@ -1,24 +1,24 @@
-trajrl  entry.example:2222  4 sandboxes
-Keys (the command each runs is shown at the bottom first)
-  up down j k  move
-  enter        details: show NAME --json
-  n            trajrl new NAME --size SIZE (asks both)
-  u            trajrl unlock NAME
-  s            trajrl ssh NAME
-  v            trajrl verify NAME
-  x            trajrl stop NAME
-  r            trajrl start NAME | trajrl restart NAME
-  d            trajrl rm NAME --yes (once you type NAME)
-  c            copy the command at the bottom
-  R            refresh now (every 10s anyway)
-  /            filter by name
-  ? esc q      this help, back, quit
+ trajrl   entry.example:2222  4 sandboxes ●2 ◆1 ○1
+━ KEYS ━━━━━━━━━━━━━━━ each runs one trajrl command, shown at the bottom first ━
+  u         trajrl unlock NAME                 waiting for its key
+  s         trajrl ssh NAME                    logs in, its host key pinned
+  v         trajrl verify NAME                 checks it from here; in RESULTS
+  x         trajrl stop NAME                   in RESULTS
+  r         trajrl start NAME                  stopped, or its start failed
+  r         trajrl restart NAME                running
+  d         trajrl rm NAME --yes               once you type NAME
+  n         trajrl new NAME --size SIZE        asks both
+  enter     details                            trajrl show NAME --json
+  tab       next pane                          list, details, results
+  j k ↑ ↓   move, or scroll the pane in focus
+  /         filter by name                     esc clears it
+  c         copy the command at the bottom     OSC 52, over SSH too
+  R         reload now                         every 10s anyway
+  pgup pgdn scroll the results               
+  ? esc q   this help, back, quit            
 
-Commands (agents use these and trajrl status --json, not this screen)
+─ COMMANDS ───────────────────────── agents use these and trajrl status --json ─
   setup         set this machine up
-  status        your sandboxes, and the command to run next
-  verify        check a running sandbox from here
 
 
-
-j k scroll  esc back  q quit
+ HELP  j k scroll  esc back  q quit

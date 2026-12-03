@@ -73,3 +73,48 @@ func TestNoToolNameInCommands(t *testing.T) {
 		t.Fatalf("only %d files read: the test does not look where it should", seen)
 	}
 }
+
+// NameOfNew finds NAME after trajrl's own flags, and the place for one
+// where the platform's flags begin.
+func TestNameOfNew(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		name string
+		at   int
+	}{
+		{[]string{"new"}, "", 1},
+		{[]string{"new", "web"}, "web", 1},
+		{[]string{"new", "--size", "small"}, "", 1},
+		{[]string{"new", "-image", "r/i@sha256:1", "--json", "--size", "h100x2"}, "", 4},
+		{[]string{"new", "-policy", "p.json", "web", "--size", "small"}, "web", 3},
+		{[]string{"new", "-wait=5s", "--", "web"}, "web", 3},
+		{[]string{"new", "-image"}, "", 2},
+	} {
+		if name, at := NameOfNew(c.args); name != c.name || at != c.at {
+			t.Errorf("NameOfNew(%q) = %q, %d; want %q, %d", c.args, name, at, c.name, c.at)
+		}
+	}
+}
+
+func TestNameAfterFlags(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		late string
+	}{
+		{[]string{"new", "--size", "small", "web"}, "web"},
+		{[]string{"new", "--size=small", "web"}, "web"},
+		{[]string{"new", "--size", "small", "--json", "--no-wait", "web"}, "web"},
+		{[]string{"new", "--disk", "20", "-size", "small", "web"}, "web"},
+		{[]string{"new", "--json", "web"}, ""},
+		{[]string{"new", "--size", "small", "--", "web"}, "web"},
+		{[]string{"new", "-image", "r/i@sha256:1", "--size", "h100x2", "--no-agent-key", "train"}, "train"},
+		{[]string{"new", "web", "--size", "small"}, ""},
+		{[]string{"new", "--size", "small"}, ""},
+		{[]string{"new", "--size", "small", "--disk", "20", "--json"}, ""},
+		{[]string{"new"}, ""},
+	} {
+		if late := NameAfterFlags(c.args); late != c.late {
+			t.Errorf("NameAfterFlags(%q) = %q; want %q", c.args, late, c.late)
+		}
+	}
+}

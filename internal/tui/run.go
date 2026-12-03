@@ -10,12 +10,16 @@ import (
 	"os/exec"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 // Run shows the screen until the user quits. The caller has checked that
 // stdin and stdout are a terminal.
 func Run(o Options) error {
-	_, err := tea.NewProgram(New(o), tea.WithAltScreen()).Run()
+	fm, err := tea.NewProgram(New(o), tea.WithAltScreen()).Run()
+	if m, ok := fm.(*Model); ok && m.running > 0 {
+		fmt.Fprintf(os.Stderr, "%s: quit while %d command ran in the background; see %s status\n", o.Prog, m.running, o.Prog)
+	}
 	return err
 }
 
@@ -56,7 +60,8 @@ func (h *handover) SetStdout(w io.Writer) { h.out = w }
 func (h *handover) SetStderr(w io.Writer) { h.err = w }
 
 func (h *handover) Run() error {
-	fmt.Fprintf(h.out, "$ %s\n", h.a.Line())
+	st := newTheme(lipgloss.DefaultRenderer())
+	fmt.Fprintf(h.out, "%s %s\n", st.accentBold.Render("$"), st.strong.Render(h.a.Line()))
 	cmd := exec.Command(h.self, h.a.Args[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = h.in, h.out, h.err
 	err := cmd.Run()
@@ -67,7 +72,12 @@ func (h *handover) Run() error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(h.out, "\n%s: exit status %d. Press enter to go back.", h.a.Args[0], h.code)
+	end, k := ending(DoneMsg{Code: h.code})
+	if k == kOK {
+		end = "done"
+	}
+	g := map[kind]string{kOK: "✓", kOff: "■", kBad: "✗"}[k]
+	fmt.Fprintf(h.out, "\n%s %s\n%s", st.of(k).Render(g), st.of(k).Render(h.a.Line()+": "+end), st.muted.Render("Press enter to go back to the screen."))
 	bufio.NewReader(h.in).ReadString('\n')
 	return nil
 }

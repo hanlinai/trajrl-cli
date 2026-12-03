@@ -28,7 +28,7 @@ var Platform = []struct {
 		{Words: "stop", Usage: "NAME", Help: "stop NAME (trajrl start NAME starts it again)"},
 		{Words: "restart", Usage: "NAME", Help: "stop NAME and start it again"},
 		{Words: "rm", Usage: "NAME --yes", Help: "destroy NAME and its data, for good"},
-		{Words: "sizes", Usage: "", Help: "the sizes there are: vCPUs and memory"},
+		{Words: "sizes", Usage: "", Help: "the sizes there are: vCPUs and memory, GPUs, the price per hour, the GPU machines free now"},
 		{Words: "images", Usage: "", Help: "the guest images there are"},
 		{Words: "resize", Usage: "NAME --size S", Help: "another size from NAME's next start (stopped only)"},
 		{Words: "resize-disk", Usage: "NAME GIB", Help: "grow NAME's disk to GIB (stopped only; disks only grow)"},

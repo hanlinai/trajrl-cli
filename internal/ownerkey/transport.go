@@ -35,6 +35,7 @@ const (
 	// PreambleWait is how long the tool waits for the preamble: the
 	// platform's 10 minutes and a margin.
 	PreambleWait = 11 * time.Minute
+	ShowMark     = '\x1e'
 )
 
 var nameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
@@ -162,6 +163,45 @@ func (l *limitedBuffer) String() string {
 	return strings.TrimSpace(Printable(l.b.String()))
 }
 
+type platformLines struct {
+	kept  *limitedBuffer
+	show  io.Writer
+	mid   bool
+	shown bool
+	line  []byte
+}
+
+func (p *platformLines) Write(b []byte) (int, error) {
+	n := len(b)
+	for len(b) > 0 {
+		if !p.mid {
+			p.shown = b[0] == ShowMark
+		}
+		end := bytes.IndexByte(b, '\n') + 1
+		if end == 0 {
+			end = len(b)
+		}
+		if !p.shown {
+			p.kept.Write(b[:end])
+		} else if room := 4<<10 - len(p.line); room > 0 {
+			p.line = append(p.line, b[:min(end, room)]...)
+		}
+		p.mid = b[end-1] != '\n'
+		if !p.mid {
+			p.flush()
+		}
+		b = b[end:]
+	}
+	return n, nil
+}
+
+func (p *platformLines) flush() {
+	if p.shown && len(p.line) > 0 {
+		fmt.Fprintln(p.show, strings.TrimSpace(Printable(string(p.line))))
+	}
+	p.shown, p.line = false, p.line[:0]
+}
+
 // Printable is s with every control character but newline and tab taken
 // out (escape sequences included, C1 controls too): what the platform says
 // is shown, never interpreted by the owner's terminal.
@@ -177,7 +217,7 @@ func Printable(s string) string {
 // OpenUnlock runs `unlock NAME` on the entry point and waits for the
 // platform to hand over the TD's connection. It returns that connection and
 // the sandbox ID the platform named.
-func OpenUnlock(entry *ssh.Client, name string, wait time.Duration) (net.Conn, string, error) {
+func OpenUnlock(entry *ssh.Client, name string, wait time.Duration, show ...io.Writer) (net.Conn, string, error) {
 	if !ValidName(name) {
 		return nil, "", fmt.Errorf("%q is not a sandbox name", name)
 	}
@@ -197,6 +237,11 @@ func OpenUnlock(entry *ssh.Client, name string, wait time.Duration) (net.Conn, s
 	}
 	stderr := &limitedBuffer{max: 4 << 10}
 	sess.Stderr = stderr
+	var lines *platformLines
+	if len(show) > 0 && show[0] != nil {
+		lines = &platformLines{kept: stderr, show: show[0]}
+		sess.Stderr = lines
+	}
 	if err := sess.Start("unlock " + name); err != nil {
 		sess.Close()
 		return nil, "", fmt.Errorf("unlock %s: %w", name, err)
@@ -204,6 +249,9 @@ func OpenUnlock(entry *ssh.Client, name string, wait time.Duration) (net.Conn, s
 	failed := func(err error) (net.Conn, string, error) {
 		sess.Close()
 		werr := sess.Wait()
+		if lines != nil {
+			lines.flush()
+		}
 		msg := stderr.String()
 		if msg == "" && werr != nil {
 			msg = werr.Error()

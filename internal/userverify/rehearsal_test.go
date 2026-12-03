@@ -21,6 +21,9 @@ func TestRehearsalImageWithoutQuote(t *testing.T) {
 		if strings.HasPrefix(cmd, "cat ") {
 			return digest1 + "\n", 0
 		}
+		if strings.HasPrefix(cmd, "test -x ") {
+			return "", 0
+		}
 		return "", 3
 	})
 	for record, ok := range map[string]bool{digest1: true, digest2: false} {

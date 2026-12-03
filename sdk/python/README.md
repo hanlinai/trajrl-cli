@@ -21,7 +21,7 @@ Install `trajrl`:
 
 ```
 brew tap hanlinai/trajrl-cli https://github.com/hanlinai/trajrl-cli && brew install trajrl   # macOS, Linux
-curl -fsSL https://sandbox.trajrl.com/trajrl/install.sh | sh                                 # Linux, macOS
+curl -fsSL https://trajrl.com/trajrl/install.sh | sh                                         # Linux, macOS
 scoop bucket add trajrl https://github.com/hanlinai/trajrl-cli; scoop install trajrl          # Windows
 ```
 

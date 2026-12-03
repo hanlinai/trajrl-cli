@@ -1,33 +1,43 @@
 package main
 
 import (
+	"fmt"
 	"os"
+	"time"
 
 	"golang.org/x/term"
 
 	"github.com/hanlinai/trajrl-cli/internal/tui"
 )
 
-// noArgs is trajrl with no arguments: the interactive screen when stdin
-// and stdout are a terminal (and TRAJRL_NO_TUI is not set); otherwise, for
-// an agent, a pipe or CI, the command table, exit 0, and never a terminal
-// control sequence.
+// noArgs is trajrl with no arguments, in a terminal or not: the command
+// table and the command to run next, exit 0. It never opens the screen.
 func noArgs() int {
-	if v := os.Getenv("TRAJRL_NO_TUI"); (v == "" || v == "0") && interactive() {
-		return runTUI()
-	}
 	help(os.Stdout)
+	next := make(chan string, 1)
+	go func() {
+		st, _ := loadStatus()
+		next <- st.Next
+	}()
+	select {
+	case n := <-next:
+		if n != "" {
+			fmt.Println("\nnext: " + n)
+		}
+	case <-time.After(noticeTimeout):
+	}
 	return 0
 }
 
-// tuiCmd is "tui": the screen, asked for by name. Without a terminal it
-// refuses and says what an agent uses instead.
-func tuiCmd(args []string) int {
+// dashboardCmd is "dashboard" (and "tui"): the screen, asked for by name.
+// Without a terminal it refuses and says what an agent uses instead; on a
+// machine not set up it says what to run and does not open.
+func dashboardCmd(args []string) int {
 	if len(args) != 1 {
-		return fail(2, "usage: %s tui", prog)
+		return fail(2, "usage: %s %s", prog, args[0])
 	}
 	if !interactive() {
-		return fail(2, "tui needs a terminal on stdin and stdout; scripts and agents use: %s status --json, and the commands of %s help", prog, prog)
+		return fail(2, "%s needs a terminal on stdin and stdout; scripts and agents use: %s status --json, and the commands of %s help", args[0], prog, prog)
 	}
 	return runTUI()
 }
@@ -44,6 +54,12 @@ func runTUI() int {
 	if err != nil {
 		return fail(1, "%v", err)
 	}
+	st, err := loadStatus()
+	if err == nil && (!st.Configured || len(st.Sandboxes) == 0 && st.Blocking() != nil) {
+		return failNext(1, st.Next, "this machine is not set up: run %s", st.Next)
+	}
+	first := make(chan func() (tui.Status, error), 1)
+	first <- func() (tui.Status, error) { return st, err }
 	cmds := make([]tui.Command, len(Commands))
 	for i, c := range Commands {
 		cmds[i] = tui.Command{Name: c.Name, Usage: c.Usage, Help: c.Help}
@@ -51,7 +67,14 @@ func runTUI() int {
 	err = tui.Run(tui.Options{
 		Prog:     prog,
 		Commands: cmds,
-		Load:     loadStatus,
+		Load: func() (tui.Status, error) {
+			select {
+			case f := <-first:
+				return f()
+			default:
+				return loadStatus()
+			}
+		},
 		Show: func(name string) ([]byte, error) {
 			c, err := loadConfig()
 			if err != nil {

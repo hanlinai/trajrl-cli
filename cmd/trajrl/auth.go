@@ -24,7 +24,10 @@ import (
 	"github.com/hanlinai/trajrl-cli/internal/userverify"
 )
 
-const defaultSite = "https://sandbox.trajrl.com"
+// defaultSite is the production site's temporary name. The docs name its final one, https://trajrl.com; this changes
+// to it when the site moves there (trajrl-web deploy/PRODUCTION.md). A released trajrl keeps signing in here, so
+// prod.trajrl.com must keep serving the site after the move.
+const defaultSite = "https://prod.trajrl.com"
 
 type credentials struct {
 	Site    string `json:"site"`
@@ -257,6 +260,21 @@ func authLogin(args []string) int {
 		return signedIn(&credentials{Site: s, Token: token, Account: account}, *asJSON)
 	}
 
+	if interactive() && !jsonMode && !*noWait && !*noBrowser {
+		def := "1"
+		if !browserHere() {
+			def = "2"
+		}
+		fmt.Fprintf(os.Stderr, "Sign in to %s:\n  1) Open a browser on this machine\n  2) Use a code on another device (phone, laptop)\n", s)
+		a := ""
+		for a != "1" && a != "2" {
+			if a = askLine("Choose [" + def + "]: "); a == "" {
+				a = def
+			}
+		}
+		*noBrowser = a == "2"
+	}
+
 	host, _ := os.Hostname()
 	var v struct {
 		pendingDevice
@@ -378,8 +396,11 @@ func signedIn(c *credentials, asJSON bool) int {
 	if asJSON {
 		return printJSON(map[string]any{"signed_in": true, "account": c.Account, "site": c.Site})
 	}
+	if onboarding {
+		return 0
+	}
 	fmt.Printf("Signed in as %s at %s.\n", c.Account, c.Site)
-	fmt.Printf("Next: %s new NAME [-i KEYFILE, the SSH key your sandbox takes]. Nothing in your ~/.ssh was changed (%s setup adds ssh root@NAME.DOMAIN, if you want it).\n", prog, prog)
+	fmt.Printf("Next: %s onboard, which finishes this machine's setup. Nothing in your ~/.ssh was changed (%s setup adds ssh root@NAME.DOMAIN, if you want it).\n", prog, prog)
 	return 0
 }
 
@@ -393,16 +414,17 @@ func fetchEntry(site string) (*siteEntry, error) {
 	if err := checkSite(site); err != nil {
 		return nil, err
 	}
+	next := fmt.Sprintf("sign in at another site with %s auth login -site URL or TRAJRL_SITE=URL (the default site is %s)", prog, defaultSite)
 	var v siteEntry
 	code, err := siteCall(site, "GET", "/sbx/cli", "", nil, &v)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%v: %s", err, next)
 	}
 	if code != 200 || v.Entry == "" || v.EntryKey == "" {
-		return nil, fmt.Errorf("%s does not serve sandboxes yet (GET /sbx/cli: HTTP %d)", site, code)
+		return nil, fmt.Errorf("%s does not serve sandboxes (GET /sbx/cli: HTTP %d): %s", site, code, next)
 	}
 	if _, _, _, _, err := ssh.ParseAuthorizedKey([]byte(v.EntryKey)); err != nil {
-		return nil, fmt.Errorf("%s gave no usable host key for its entry point", site)
+		return nil, fmt.Errorf("%s gave no usable host key for its entry point: %s", site, next)
 	}
 	return &v, nil
 }
@@ -508,8 +530,19 @@ func authLogout(args []string) int {
 	return 0
 }
 
-func openBrowser(u string) bool {
+func browserHere() bool {
 	if os.Getenv("SSH_CONNECTION") != "" || os.Getenv("SSH_TTY") != "" {
+		return false
+	}
+	switch runtime.GOOS {
+	case "darwin", "windows":
+		return true
+	}
+	return os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != ""
+}
+
+func openBrowser(u string) bool {
+	if !browserHere() {
 		return false
 	}
 	var cmd *exec.Cmd
@@ -519,9 +552,6 @@ func openBrowser(u string) bool {
 	case "windows":
 		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", u)
 	default:
-		if os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
-			return false
-		}
 		cmd = exec.Command("xdg-open", u)
 	}
 	if cmd.Start() != nil {

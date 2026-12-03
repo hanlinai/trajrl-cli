@@ -1,5 +1,5 @@
-// Package tui is trajrl's interactive screen (#123 Part 4): what "trajrl"
-// with no arguments shows in a terminal. It renders one piece of data,
+// Package tui is trajrl's interactive screen (#123 Part 4): what "trajrl
+// dashboard" shows in a terminal. It renders one piece of data,
 // Status, the same that "trajrl status --json" gives an agent, and every
 // action it offers is a trajrl command line, shown before it runs and run
 // as a child trajrl process. It holds no logic of the sandboxes, keys or
@@ -25,6 +25,24 @@ type Status struct {
 	Notices []string `json:"notices,omitempty"`
 	// Sandboxes are the account's, in the entry point's order.
 	Sandboxes []Sandbox `json:"sandboxes"`
+	Setup     []Step    `json:"setup"`
+	Next      string    `json:"next"`
+}
+
+type Step struct {
+	Name    string `json:"name"`
+	Status  string `json:"status"`
+	Message string `json:"message"`
+	Next    string `json:"next"`
+}
+
+func (st Status) Blocking() *Step {
+	for i, s := range st.Setup {
+		if s.Status != "ok" && s.Next != "" && (s.Status == "fail" || s.Name == "policies" || s.Name == "owner-key") {
+			return &st.Setup[i]
+		}
+	}
+	return nil
 }
 
 // Sandbox is one sandbox of Status.
