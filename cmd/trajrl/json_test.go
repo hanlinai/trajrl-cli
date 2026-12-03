@@ -151,7 +151,7 @@ func TestPassphraseNoTerminal(t *testing.T) {
 			t.Errorf("trajrl %q: %d %q %q", args, code, out, errs)
 		}
 	}
-	if _, errs, code := trajrl(t, "", "unlock", "web"); code != 3 || errs != "trajrl: "+msg+"\n" {
+	if _, errs, code := trajrl(t, "", "unlock", "web"); code != 3 || lastLine(errs) != "trajrl: "+msg {
 		t.Errorf("unlock web: %d %q", code, errs)
 	}
 	if execs, conns := e.seen(); conns != 0 {

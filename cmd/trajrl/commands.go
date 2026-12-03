@@ -39,6 +39,7 @@ var Commands = []Command{
 	{Name: "tui", Usage: "", Help: "the same as dashboard"},
 	{Name: "skills", Usage: "list | show NAME | install [-dir DIR] [-force] [NAME...]", Help: "the skills trajrl carries for coding agents; install puts them in ~/.claude/skills"},
 	{Name: "version", Usage: "[--json]", Help: "trajrl's version"},
+	{Name: "update", Usage: "[--json]", Help: "update trajrl to the latest release now, its SHA-256 checked against the release's SHA256SUMS; otherwise trajrl does it by itself at most once a day before a command (TRAJRL_NO_UPDATE=1: never)"},
 	{Name: "help", Usage: "[COMMAND]", Help: "this list; with COMMAND, that command in full, the platform's from its own reference"},
 	{Name: "entry", Usage: "ARGS...", Help: "the platform's command ARGS as it is, also one named like one of trajrl's; trajrl entry help is the platform's full reference"},
 	{Name: "sbxkey", Usage: "ARGS...", Help: "the old sbxkey, as it is"},

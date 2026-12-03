@@ -188,7 +188,7 @@ func onboardSSHKey(c *config) (tui.Step, string) {
 }
 
 func onboardDiskKey() (tui.Step, string) {
-	s := stepOf(checkOwnerKey())
+	s := stepOf(checkOwnerKey(keycmd.DefaultDir()))
 	switch _, err := os.Stat(ownerkey.KeyFileIn(keycmd.DefaultDir())); {
 	case s.Status == "ok":
 		return s, "Disk key"

@@ -41,7 +41,8 @@ func verifyCmd(args []string) int {
 	}
 	id, _ := c.identityFile()
 	verifycmd.MainWith(rest, verifycmd.Options{Prog: prog, Entry: c.Entry, EntryKey: c.EntryKey, Identity: id,
-		Policies: pols, NoPolicy: noPolicy(), ArgsAfterName: true, OwnerDir: keycmd.DefaultDir()})
+		Policies: pols, NoPolicy: noPolicy(), ArgsAfterName: true, OwnerDir: keycmd.DefaultDir(),
+		Ready: bootReady("verify", interactive() && !clierr.WantsJSON(rest))})
 	return 0
 }
 

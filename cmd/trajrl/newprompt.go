@@ -160,7 +160,10 @@ func newPolicies(args []string, ask bool) {
 	if helpAsked(args) || len(newLine(args).Own("policy")) > 0 {
 		return
 	}
-	asJSON := clierr.WantsJSON(args[1:])
+	adoptPolicies("new", clierr.WantsJSON(args[1:]), ask)
+}
+
+func adoptPolicies(cmd string, asJSON, ask bool) {
 	files := publishedPolicies()
 	if have, _ := policies(); len(have) > 0 {
 		var missing []string
@@ -172,7 +175,7 @@ func newPolicies(args []string, ask bool) {
 		switch {
 		case len(missing) == 0:
 		case !ask:
-			fmt.Fprintf(os.Stderr, "note: this %s carries %d published launch policies your policy directory does not have; they were not added (%s new in a terminal asks, or %s policy add FILE)\n", prog, len(missing), prog, prog)
+			fmt.Fprintf(os.Stderr, "note: this %s carries %d published launch policies your policy directory does not have; they were not added (%s %s in a terminal asks, or %s policy add FILE)\n", prog, len(missing), prog, cmd, prog)
 		case yesNo(fmt.Sprintf("This %s carries %d published launch policies your policy directory does not have (new sizes or image revisions). Accept them?", prog, len(missing))):
 			if err := addPublished(missing); err != nil {
 				fail(0, "%v", err)
@@ -184,14 +187,18 @@ func newPolicies(args []string, ask bool) {
 		if !asJSON {
 			fmt.Fprintf(os.Stderr, whatPolicyIs+"\n", prog)
 		}
-		os.Exit(failNext(clierr.Failed, prog+" policy add FILE", "cannot create a sandbox yet: this %s carries none of TrajRL's published launch policies, "+
+		what := "create"
+		if cmd != "new" {
+			what = cmd
+		}
+		os.Exit(failNext(clierr.Failed, prog+" policy add FILE", "cannot %s a sandbox yet: this %s carries none of TrajRL's published launch policies, "+
 			"because TrajRL has not published them yet; a later %s will carry them (%s version shows this one). "+
-			"If you have a policy you accept, add it with %s policy add FILE, or give -policy FILE", prog, prog, prog, prog))
+			"If you have a policy you accept, add it with %s policy add FILE, or give -policy FILE", what, prog, prog, prog, prog))
 	}
 	if ask {
 		fmt.Fprintf(os.Stderr, whatPolicyIs+"\n", prog)
 		if !yesNo(fmt.Sprintf("No launch policy yet. Accept TrajRL's published policies (%d, carried by this %s)?", len(files), prog)) {
-			os.Exit(failNext(clierr.Failed, prog+" policy add FILE", "no launch policy accepted: new needs one to verify the sandbox against; %s", noPolicy()))
+			os.Exit(failNext(clierr.Failed, prog+" policy add FILE", "no launch policy accepted: %s needs one to verify the sandbox against; %s", cmd, noPolicy()))
 		}
 	}
 	if err := addPublished(files); err != nil {
@@ -199,10 +206,46 @@ func newPolicies(args []string, ask bool) {
 	}
 }
 
+func notSetUp(cfg check) string {
+	return fmt.Sprintf("%s. next: %s auth login, or %s setup -entry HOST:PORT -entry-key KEY", cfg.Message, prog, prog)
+}
+
+func bootReady(cmd string, ask bool) func(given map[string]bool, dir string) []string {
+	return func(given map[string]bool, dir string) []string {
+		if !given["entry"] && !given["addr"] {
+			cfg, c := checkConfig()
+			if cfg.Status == "fail" {
+				os.Exit(failNext(clierr.Failed, prog+" auth login", "%s", notSetUp(cfg)))
+			}
+			if key, _ := checkSSHKey(c); key.Status == "fail" && !given["i"] {
+				if file, locked := c.identityFile(); file == "" {
+					os.Exit(fail(clierr.Failed, "%v", noAccessKey(locked)))
+				}
+				os.Exit(failNext(clierr.Failed, fixCommand(key.Fix), "%s. next: %s", key.Message, key.Fix))
+			}
+		}
+		if dir != "" {
+			if _, err := os.Stat(ownerkey.KeyFileIn(dir)); errors.Is(err, os.ErrNotExist) {
+				own := checkOwnerKey(dir)
+				os.Exit(failNext(clierr.Failed, fixCommand(own.Fix), "%s. next: %s", own.Message, own.Fix))
+			}
+		}
+		if given["policy"] {
+			return nil
+		}
+		adoptPolicies(cmd, jsonMode, ask)
+		pols, err := policies()
+		if err != nil {
+			os.Exit(fail(1, "%v", err))
+		}
+		return pols
+	}
+}
+
 func newBlocked(args []string) (string, string) {
 	cfg, c := checkConfig()
 	if cfg.Status == "fail" {
-		return fmt.Sprintf("sign in first: %s. next: %s", cfg.Message, cfg.Fix), fixCommand(cfg.Fix)
+		return notSetUp(cfg), prog + " auth login"
 	}
 	if key, _ := checkSSHKey(c); key.Status == "fail" {
 		return fmt.Sprintf("%s. next: %s", key.Message, key.Fix), fixCommand(key.Fix)

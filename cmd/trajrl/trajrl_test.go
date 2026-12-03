@@ -139,10 +139,9 @@ func TestDefaultsPerCommand(t *testing.T) {
 	pass := filepath.Join(h.dir, "pass")
 	os.WriteFile(pass, []byte("a passphrase of length\n"), 0o600)
 
-	// Without a policy: how to add one.
 	_, errs, code := trajrl(t, "", "unlock", "web", "-passphrase-file", pass)
-	if code != 1 || !strings.Contains(errs, "trajrl: no launch policy") || !strings.Contains(errs, "trajrl policy add FILE") {
-		t.Fatalf("unlock without a policy: %d %q", code, errs)
+	if code != 1 || !strings.Contains(errs, "trajrl: no key file at "+filepath.Join(h.sbxkey, "owner.key")) || !strings.Contains(errs, "trajrl key init") {
+		t.Fatalf("unlock without a key file: %d %q", code, errs)
 	}
 	// With one in the policy directory, and the entry point and the key
 	// from the configuration, unlock gets as far as the key file; the
@@ -155,9 +154,11 @@ func TestDefaultsPerCommand(t *testing.T) {
 		}
 	}
 	// A -policy after NAME is the one used.
+	ownerKeyFile(t, h, "a passphrase of length")
 	if _, errs, code = trajrl(t, "", "unlock", "web", "-policy", "/nonexistent/p.json"); code != 1 || !strings.Contains(errs, "/nonexistent/p.json") {
 		t.Fatalf("unlock web -policy: %d %q", code, errs)
 	}
+	os.Remove(filepath.Join(h.sbxkey, "owner.key"))
 	// The old sbxkey still takes its flags before NAME only.
 	if _, errs, code = trajrl(t, "", "sbxkey", "unlock", "web", "-policy", "x"); code != 2 || !strings.Contains(errs, "usage:\n  sbxkey init") {
 		t.Fatalf("sbxkey unlock web -policy x: %d %q", code, errs)

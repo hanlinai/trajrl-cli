@@ -100,6 +100,7 @@ type Options struct {
 	ArgsAfterName bool
 	// OwnerDir, if set, adds -owner: -owner-key OwnerDir.
 	OwnerDir string
+	Ready    func(given map[string]bool, ownerDir string) []string
 }
 
 // checks prints the verifier's account of the quote, one check a line.
@@ -301,6 +302,11 @@ func MainWith(args []string, opt Options) {
 	}
 	if parsed != nil {
 		parsed()
+	}
+	if opt.Ready != nil && (t.Name != "" || t.Addr != "") {
+		if pols := opt.Ready(given, *ownerDir); !given["policy"] {
+			policies = pols
+		}
 	}
 	if len(policies) == 0 {
 		if opt.NoPolicy != "" {

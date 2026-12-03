@@ -111,7 +111,7 @@ func loadConfig() (*config, error) {
 			}
 			return readConfigFile()
 		}
-		return nil, fmt.Errorf("this machine is not set up: run %s auth login", prog)
+		return nil, fmt.Errorf("this machine is not set up: run %s auth login, or %s setup -entry HOST:PORT -entry-key KEY", prog, prog)
 	}
 	return c, err
 }

@@ -157,6 +157,7 @@ type Options struct {
 	NoPolicy string
 	// ArgsAfterName lets start and unlock take their flags after NAME too.
 	ArgsAfterName bool
+	Ready         func(given map[string]bool, dir string) []string
 	// JSON: --json is among the arguments (trajrl's new, start, unlock).
 	JSON bool
 }
@@ -723,6 +724,11 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 	}
 	if err := o.prompt.check(isNew, o.setupScript); err != nil {
 		return err
+	}
+	if options.Ready != nil {
+		if pols := options.Ready(given, o.dir); !given["policy"] {
+			o.policies = pols
+		}
 	}
 	// Checked before -prompt asks for a key.
 	if len(o.policies) == 0 {

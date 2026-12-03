@@ -30,11 +30,14 @@ import (
 )
 
 // version is trajrl's version, set here in the source (no -X at build).
-const version = "0.6.0"
+const version = "0.6.1"
 
 const prog = "trajrl"
 
-func main() { os.Exit(run(os.Args[1:])) }
+func main() {
+	autoUpdate(os.Args[1:])
+	os.Exit(run(os.Args[1:]))
+}
 
 // handlers are the commands of the table, by name.
 var handlers = map[string]func(args []string) int{
@@ -216,6 +219,9 @@ func bootCmd(args []string) int {
 	// --json, before NAME or after it (new: among the platform's flags,
 	// taken off them there), is trajrl's: one object on stdout.
 	o.JSON = args[0] != "known-hosts" && clierr.WantsJSON(args[1:])
+	if args[0] == "start" || args[0] == "unlock" {
+		o.Ready = bootReady(args[0], interactive() && !o.JSON)
+	}
 	keycmd.MainWith(args, o)
 	if args[0] == "new" {
 		if name, _ := keycmd.NameOfNew(args); name != "" {

@@ -20,8 +20,7 @@ import (
 	"os"
 	"strings"
 
-	"golang.org/x/term"
-
+	"github.com/hanlinai/trajrl-cli/internal/ownerkey"
 	"github.com/hanlinai/trajrl-cli/internal/proto"
 )
 
@@ -137,7 +136,7 @@ func readAgentKey(what string, in *bufio.Reader, tty bool, errw io.Writer) (stri
 	fmt.Fprintf(errw, "%s (not shown): ", what)
 	var key string
 	if tty {
-		b, err := term.ReadPassword(int(os.Stdin.Fd()))
+		b, err := ownerkey.ReadHidden(int(os.Stdin.Fd()))
 		fmt.Fprintln(errw)
 		if err != nil {
 			return "", err

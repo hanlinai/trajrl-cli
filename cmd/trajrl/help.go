@@ -19,7 +19,7 @@ var ownGroups = []struct {
 	{"Sandboxes, checked on this machine", []string{"new", "start", "unlock", "verify", "ssh", "proxy", "exec", "cp", "rename", "known-hosts"}},
 	{"Your keys and the images you accept", []string{"key", "keys", "recovery-key", "policy"}},
 	{"Sharing and backups", []string{"share", "backup"}},
-	{"More", []string{"tui", "skills", "version", "help", "entry", "sbxkey", "sbxverify", "sbxapi"}},
+	{"More", []string{"tui", "skills", "version", "update", "help", "entry", "sbxkey", "sbxverify", "sbxapi"}},
 }
 
 // withPlatformText are trajrl's own commands that hand flags or

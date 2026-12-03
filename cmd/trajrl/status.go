@@ -10,6 +10,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/hanlinai/trajrl-cli/internal/cli/keycmd"
 	"github.com/hanlinai/trajrl-cli/internal/sbxapi"
 	"github.com/hanlinai/trajrl-cli/internal/tui"
 )
@@ -85,6 +86,10 @@ func statusCmd(args []string) int {
 	}
 	if len(st.Notices) > 0 {
 		fmt.Println()
+	}
+	if len(st.Sandboxes) == 0 && st.Next != "" {
+		fmt.Printf("No sandboxes at %s.\n", st.Entry)
+		return 0
 	}
 	if len(st.Sandboxes) == 0 {
 		fmt.Printf("No sandboxes at %s. Make one with: %s new NAME\n", st.Entry, prog)
@@ -195,7 +200,7 @@ func withSetup(st tui.Status) tui.Status {
 		pol.Fix = ""
 	}
 	st.Setup = []tui.Step{}
-	for _, ch := range []check{cfg, key, entry, pol, checkOwnerKey()} {
+	for _, ch := range []check{cfg, key, entry, pol, checkOwnerKey(keycmd.DefaultDir())} {
 		next := ""
 		if ch.Status != "ok" {
 			next = fixCommand(ch.Fix)

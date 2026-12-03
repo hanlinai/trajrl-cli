@@ -87,7 +87,7 @@ func doctor() doctorReport {
 	entry, reached := checkEntry(c, keyOK, signedIn)
 	rep.Checks = append(rep.Checks, entry...)
 	rep.Checks = append(rep.Checks, checkSSHConfig(c)...)
-	rep.Checks = append(rep.Checks, checkOwnerKey(), checkRecoveryKey(c, reached), checkPolicies(), checkVersion())
+	rep.Checks = append(rep.Checks, checkOwnerKey(keycmd.DefaultDir()), checkRecoveryKey(c, reached), checkPolicies(), checkVersion())
 
 	rep.OK = true
 	for _, ch := range rep.Checks {
@@ -210,8 +210,8 @@ func checkSSHConfig(c *config) []check {
 	}
 }
 
-func checkOwnerKey() check {
-	kf := ownerkey.KeyFileIn(keycmd.DefaultDir())
+func checkOwnerKey(dir string) check {
+	kf := ownerkey.KeyFileIn(dir)
 	if err := ownerkey.KeyFileShape(kf); errors.Is(err, os.ErrNotExist) {
 		return check{"owner-key", "warn", "no key file at " + kf + ": you cannot create, start or unlock a sandbox here",
 			prog + " key init (a new key), or " + prog + " key restore (from your recovery phrase)"}
