@@ -86,10 +86,6 @@ func statusCmd(args []string) int {
 	if len(st.Notices) > 0 {
 		fmt.Println()
 	}
-	if len(st.Sandboxes) == 0 && st.Next != "" {
-		fmt.Printf("No sandboxes at %s.\n", st.Entry)
-		return 0
-	}
 	if len(st.Sandboxes) == 0 {
 		fmt.Printf("No sandboxes at %s. Make one with: %s new NAME\n", st.Entry, prog)
 		return 0

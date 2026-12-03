@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/signal"
 	"runtime"
 	"strings"
 
@@ -60,33 +59,9 @@ func AskSecret(prompt string) ([]byte, error) {
 		return nil, errors.New("there is no terminal to ask on: give -passphrase-file")
 	}
 	fmt.Fprint(os.Stderr, prompt)
-	p, err := ReadHidden(fd)
+	p, err := term.ReadPassword(fd)
 	fmt.Fprintln(os.Stderr)
 	return p, err
-}
-
-func ReadHidden(fd int) ([]byte, error) {
-	st, err := term.GetState(fd)
-	if err != nil {
-		return nil, err
-	}
-	sig := make(chan os.Signal, 1)
-	done := make(chan struct{})
-	signal.Notify(sig, os.Interrupt)
-	defer func() {
-		signal.Stop(sig)
-		close(done)
-	}()
-	go func() {
-		select {
-		case <-sig:
-			term.Restore(fd, st)
-			fmt.Fprintln(os.Stderr)
-			os.Exit(130)
-		case <-done:
-		}
-	}()
-	return term.ReadPassword(fd)
 }
 
 // PassphraseFileEnv names the environment variable that names a
