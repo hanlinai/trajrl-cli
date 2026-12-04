@@ -390,9 +390,21 @@ func ResolvePolicies(all []*Policy, vcpus, memoryGiB int) []*Policy {
 		if p == nil {
 			continue
 		}
+		if p.Shape == "" && p.GPUs == 0 && !shapeComputes(p.RTMR0, vcpus, memoryGiB) {
+			continue
+		}
 		if r, err := p.For(vcpus, memoryGiB); err == nil {
 			out = append(out, r)
 		}
 	}
 	return out
+}
+
+func shapeComputes(rtmr0 string, vcpus, memoryGiB int) bool {
+	for env := range shapeEnvs {
+		if mr, err := ShapeRTMR0(env, vcpus, memoryGiB); err == nil && strings.EqualFold(hex.EncodeToString(mr), rtmr0) {
+			return true
+		}
+	}
+	return false
 }

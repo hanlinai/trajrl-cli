@@ -3,7 +3,6 @@ package policyset
 import (
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/hanlinai/trajrl-cli/internal/attest"
 )
@@ -20,34 +19,15 @@ func Load(files []string) ([]*attest.Policy, error) {
 	return all, nil
 }
 
-func sameImage(a, b *attest.Policy) bool {
-	return strings.EqualFold(a.MRTD, b.MRTD) && strings.EqualFold(a.RTMR1, b.RTMR1) && strings.EqualFold(a.RTMR2, b.RTMR2)
-}
-
 func Verifier(all []*attest.Policy, vcpus, memoryGiB int) (*attest.TDX, error) {
-	var shaped, keep []*attest.Policy
-	for _, p := range all {
-		if p.Shape != "" {
-			shaped = append(shaped, p)
-		}
-	}
+	var keep []*attest.Policy
 	if vcpus > 0 {
-		keep = attest.ResolvePolicies(shaped, vcpus, memoryGiB)
-	}
-	for _, p := range all {
-		if p.Shape != "" {
-			continue
-		}
-		stale := false
-		for _, s := range shaped {
-			if vcpus > 0 && p.GPUs == 0 && sameImage(p, s) {
-				r, err := s.For(vcpus, memoryGiB)
-				stale = err != nil || !strings.EqualFold(r.RTMR0, p.RTMR0)
-				break
+		keep = attest.ResolvePolicies(all, vcpus, memoryGiB)
+	} else {
+		for _, p := range all {
+			if p.Shape == "" {
+				keep = append(keep, p)
 			}
-		}
-		if !stale {
-			keep = append(keep, p)
 		}
 	}
 	if len(keep) == 0 {
