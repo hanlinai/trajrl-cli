@@ -28,6 +28,8 @@ flags of start, unlock and new:
   -first-boot                                          (start, unlock) accept a first boot: a blank disk is formatted
   -accept-recovered                                    (start, unlock) unlock a copy recovered after its host failed
                                                        without asking (the platform's notice is shown first)
+  -accept-shape SHAPE                                  (start, unlock) accept NAME at another shape than your record's: its
+                                                       boot must be of exactly this one (4c16g: 4 vCPUs, 16 GiB of memory)
   -prompt TEXT | -prompt-file FILE                     (new) start a coding agent on this task at the first boot; its
                                                        key is asked for (not shown), or read as one line from a pipe
   -agent claude|codex|pi -agent-provider P -no-agent-key

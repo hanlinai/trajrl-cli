@@ -21,5 +21,7 @@ Usage of sbxverify:
     	the measurements you expect (JSON); several may be given, one must match in full
   -record string
     	after VERIFIED, record the host key the TD vouched for here, for sbxapi to pin ("" records nothing) (default "/nonexistent/.config/sbx/verified.json")
+  -shape string
+    	with -addr: the TD's vCPUs and GiB of memory as 4c16g, for a launch policy that is computed from them
   -timeout duration
     	give up after this long (default 2m0s)

@@ -18,10 +18,12 @@ These hold for every command below, with no exception:
   itself. Pass their paths; leave their contents unopened and unprinted.
 - **Ask the human first, every time**, and wait for a clear yes about this sandbox, before running
   anything with one of: `rm NAME --yes`, `-accept-older N`, `-accept-newer N`,
-  `-accept-recovered`, `-first-boot`, `rollback-accept NAME --yes`, or `new` of a GPU size
-  (`--gpu`, `--size MODELxN`) with `-y`. Each one destroys data, accepts a disk the tool would
-  otherwise refuse, or rents a whole GPU machine by the hour. Show the human the exact command
-  and the message that suggested it; for a GPU size, its price from `trajrl sizes` too.
+  `-accept-shape SHAPE`, `-accept-recovered`, `-first-boot`, `rollback-accept NAME --yes`,
+  `restore NAME --offer ID`, or `new` of a GPU machine (`--gpu`, `--offer MACHINE:MODELxN`,
+  `--size MODELxN`) with `-y`. Each one destroys data, accepts a disk or a machine the tool would
+  otherwise refuse, moves a sandbox to another machine at another price, or rents a whole GPU
+  machine by the hour. Show the human the exact command and the message that suggested it; for a
+  GPU machine, its price from `trajrl offers` too.
 - **No interactive screen.** Never run `trajrl dashboard` or `trajrl tui` (the screen is for
   people); read `trajrl status --json`, whose `next` is the command to run next, and run commands.
 - **Run `next` until it is empty.** `trajrl status --json` has a top-level `next` (this machine's
@@ -44,8 +46,8 @@ The human pastes the line from the website's Settings, `trajrl setup -entry HOST
 |---|---|
 | list | `trajrl ls --json` |
 | one sandbox: state, size, `https_url`, `ssh_command` | `trajrl show NAME --json` |
-| sizes and images there are | `trajrl sizes --json`, `trajrl images --json` |
-| create (verifies the TD, unlocks the first boot) | `trajrl new NAME [--size S] [--image I]` |
+| machines on offer (each `id`, vCPUs, memory, GPUs, `per_hour`, `free`) and images there are | `trajrl offers --json`, `trajrl images --json` |
+| create (verifies the TD, unlocks the first boot) | `trajrl new NAME [--offer ID \| --vcpus N --memory GIB] [--image I]` |
 | start a stopped one, or unlock one in state `waiting for its owner's key` | `trajrl start NAME`, `trajrl unlock NAME` |
 | wait until running | `trajrl wait NAME --json` |
 | stop, restart | `trajrl stop NAME --json`, `trajrl restart NAME --json` |

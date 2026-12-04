@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/hanlinai/trajrl-cli/internal/cli/clierr"
+	"github.com/hanlinai/trajrl-cli/internal/proto"
 )
 
 // entryFlags are the flags of the entry point's own parse of a command
@@ -19,7 +21,8 @@ var entryFlags = map[string]bool{
 	"json": true, "disk": false, "yes": true, "timeout": false, "size": false, "image": false,
 	"setup-script": false, "label": false, "exp": false, "cmds": false, "range": false,
 	"wait": true, "no-wait": true, "name": false, "l": true, "log": true, "lines": false,
-	"direct": true, "tag": false, "rm": true,
+	"direct": true, "tag": false, "rm": true, "gpu-confirmed": true,
+	"offer": false, "vcpus": false, "memory": false, "max-price": false,
 }
 
 // seenFlag keeps every value a flag is given, in order.
@@ -178,17 +181,65 @@ func parseEntry(args []string, flags map[string]bool, vals map[string][]string) 
 	return names, nil
 }
 
-// sizeFromEntryArgs is the --size the entry point took from args (what
-// trajrl sent it after NAME), "" if none or if it could not parse them.
-func sizeFromEntryArgs(args []string) string {
+type Asked struct {
+	Offer            string
+	VCPUs, MemoryGiB int
+	AtLeast          bool
+	Size             string
+}
+
+func (n *NewArgs) Asked() (Asked, error) { return askedOf(n.entry) }
+
+func askedOf(entry map[string][]string) (Asked, error) {
+	var a Asked
+	kinds := 0
+	if v := entry["offer"]; len(v) > 0 {
+		kinds++
+		if len(v) > 1 {
+			return a, errors.New("--offer is given more than once: give it once")
+		}
+		a.Offer = v[0]
+		at := strings.LastIndex(a.Offer, ":")
+		vcpus, memoryGiB, shaped := proto.ParseShape(a.Offer[at+1:])
+		switch {
+		case at > 0 && shaped:
+			a.VCPUs, a.MemoryGiB = vcpus, memoryGiB
+		case at > 0 && proto.SizeGPUs(a.Offer[at+1:]) > 0:
+			a.Size = a.Offer[at+1:]
+		default:
+			return a, fmt.Errorf("%q is not an offer's ID: one is MACHINE:SHAPE, as the platform's offers lists them (m-3cbae413828b7140:4c16g)", a.Offer)
+		}
+	}
+	for flag, to := range map[string]*int{"vcpus": &a.VCPUs, "memory": &a.MemoryGiB} {
+		v := entry[flag]
+		if len(v) == 0 {
+			continue
+		}
+		n, err := strconv.Atoi(v[len(v)-1])
+		if err != nil || n < 1 {
+			return a, fmt.Errorf("--%s %s: a whole number, 1 or more", flag, v[len(v)-1])
+		}
+		*to, a.AtLeast = n, true
+	}
+	if a.AtLeast || len(entry["max-price"]) > 0 {
+		kinds++
+	}
+	if v := entry["size"]; len(v) > 0 {
+		kinds++
+		a.Size = v[len(v)-1]
+	}
+	if kinds > 1 {
+		return a, errors.New("give one of --offer ID, --vcpus N --memory GIB [--max-price USD], --size NAME")
+	}
+	return a, nil
+}
+
+func askedFromEntryArgs(args []string) (Asked, error) {
 	vals := map[string][]string{}
 	if _, err := parseEntry(args, entryFlags, vals); err != nil {
-		return ""
+		return Asked{}, fmt.Errorf("new's flags cannot be read as the platform reads them: %w", err)
 	}
-	if v := vals["size"]; len(v) > 0 {
-		return v[len(v)-1]
-	}
-	return ""
+	return askedOf(vals)
 }
 
 // IsHelp tells whether err is ParseNew's for -h or -help.

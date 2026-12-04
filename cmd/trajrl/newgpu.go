@@ -15,21 +15,47 @@ import (
 	"github.com/hanlinai/trajrl-cli/internal/tui"
 )
 
-// sizeOffer is one entry of the entry point's "sizes --json".
-type sizeOffer struct {
+// offer is one entry of the entry point's "offers --json" (ID), or of
+// its "sizes --json" (Name).
+type offer struct {
+	ID        string   `json:"id"`
 	Name      string   `json:"name"`
+	Machine   string   `json:"machine"`
+	Region    string   `json:"region"`
+	CPUModel  string   `json:"cpu_model"`
 	VCPUs     int      `json:"vcpus"`
 	MemoryGiB int      `json:"memory_gib"`
 	GPUs      int      `json:"gpus"`
 	GPUModel  string   `json:"gpu_model"`
 	Free      *int     `json:"free"`
 	PerHour   *float64 `json:"per_hour"`
+	Currency  string   `json:"currency"`
 }
+
+func (s offer) label() string {
+	if s.ID != "" {
+		return s.ID
+	}
+	return s.Name
+}
+
+func (s offer) size() string {
+	return s.label()[strings.LastIndex(s.label(), ":")+1:]
+}
+
+func (s offer) list() string {
+	if s.ID != "" {
+		return "offers"
+	}
+	return "sizes"
+}
+
+func (s offer) free() bool { return s.Free == nil || *s.Free > 0 }
 
 // vramGB is the memory of one GPU of each model, in GB.
 var vramGB = map[string]int{"h100": 80, "h800": 80, "h200": 141, "h20": 96, "b200": 180, "b300": 288}
 
-func (s sizeOffer) title() string {
+func (s offer) title() string {
 	m := strings.ToUpper(s.GPUModel)
 	if _, ok := vramGB[s.GPUModel]; ok {
 		m = "NVIDIA " + m
@@ -37,7 +63,7 @@ func (s sizeOffer) title() string {
 	return fmt.Sprintf("%d × %s", s.GPUs, m)
 }
 
-func (s sizeOffer) vram() string {
+func (s offer) vram() string {
 	if gb, ok := vramGB[s.GPUModel]; ok {
 		return fmt.Sprintf("%s GB VRAM", thousands(gb*s.GPUs))
 	}
@@ -67,12 +93,15 @@ func money(currency string, v float64) string {
 	return sign + n + " " + currency
 }
 
-// gpuSizes is the entry point's sizes, nil if it cannot tell.
-func gpuSizes(c *config) []sizeOffer {
+// gpuSizes is the entry point's sizes; it stops trajrl when they cannot be read.
+func gpuSizes(c *config) []offer {
 	out, err := entryOutput(c, "sizes", "--json")
-	var all []sizeOffer
-	if err != nil || json.Unmarshal(out, &all) != nil {
-		return nil
+	var all []offer
+	if err == nil {
+		err = json.Unmarshal(out, &all)
+	}
+	if err != nil {
+		os.Exit(failNext(clierr.Failed, prog+" sizes", "the sizes on offer could not be read (%v), so whether a GPU machine is free, its price and whether your balance pays an hour of it are not known: nothing was rented; try again. next: %s sizes", err, prog))
 	}
 	return all
 }
@@ -99,24 +128,61 @@ func billingPrices(c *config) *priceList {
 	return pricesSeen
 }
 
-// pickGPU asks for one of the GPU sizes on offer, in a terminal; it stops
-// trajrl when there is none to pick, or when the pick is cancelled.
-func pickGPU(c *config) sizeOffer {
-	var gpus []sizeOffer
-	free := false
-	for _, s := range gpuSizes(c) {
-		if s.GPUs > 0 {
-			gpus = append(gpus, s)
-			free = free || s.Free == nil || *s.Free > 0
+const noOffers = `unknown command "offers"`
+
+func offersOn(c *config) ([]offer, bool) {
+	out, err := entryOutput(c, "offers", "--json")
+	if err != nil && strings.Contains(err.Error(), noOffers) {
+		return nil, false
+	}
+	var all []offer
+	if err == nil {
+		err = json.Unmarshal(out, &all)
+	}
+	if err != nil {
+		os.Exit(failNext(clierr.Failed, prog+" offers", "the machines on offer could not be read (%v), so which are free, their prices and whether your balance pays an hour of one are not known: nothing was created; try again. next: %s offers", err, prog))
+	}
+	return all, true
+}
+
+// pickOffer asks for one of the machines on offer, in a terminal (gpuOnly:
+// of the GPU machines); it stops trajrl when there is none to pick, or
+// when the pick is cancelled.
+func pickOffer(c *config, gpuOnly bool) *offer {
+	all, listed := offersOn(c)
+	if !listed {
+		if !gpuOnly {
+			return nil
+		}
+		all = gpuSizes(c)
+		for i := range all {
+			all[i].Currency = billingPrices(c).Currency
 		}
 	}
-	switch {
-	case len(gpus) == 0:
-		os.Exit(failNext(clierr.Failed, prog+" sizes", "no GPU machine is offered here now. next: %s sizes", prog))
-	case !free:
-		os.Exit(failNext(clierr.Failed, prog+" sizes", "no GPU machine is free now: each is rented whole, to one sandbox; try later. next: %s sizes", prog))
+	var rows []offer
+	free := false
+	for _, s := range all {
+		if s.GPUs > 0 || !gpuOnly {
+			rows = append(rows, s)
+			free = free || s.free()
+		}
 	}
-	i, err := tui.PickGPU(gpuRows(gpus, billingPrices(c).Currency))
+	what, title, list := "machine", "Select a machine", "offers"
+	if gpuOnly {
+		what, title = "GPU machine", "Select a dedicated GPU machine"
+	}
+	if !listed {
+		list = "sizes"
+	}
+	switch {
+	case len(rows) == 0:
+		os.Exit(failNext(clierr.Failed, prog+" "+list, "no %s is offered here now. next: %s %s", what, prog, list))
+	case !free && gpuOnly:
+		os.Exit(failNext(clierr.Failed, prog+" "+list, "no GPU machine is free now: each is rented whole, to one sandbox; try later. next: %s %s", prog, list))
+	case !free:
+		os.Exit(failNext(clierr.Failed, prog+" "+list, "no machine is free now; try later. next: %s %s", prog, list))
+	}
+	i, err := tui.Pick(title, offerHeader, offerRows(rows))
 	if err != nil {
 		os.Exit(fail(1, "%v", err))
 	}
@@ -124,43 +190,67 @@ func pickGPU(c *config) sizeOffer {
 		fmt.Fprintln(os.Stderr, "Cancelled; nothing was created.")
 		os.Exit(130)
 	}
-	return gpus[i]
+	return &rows[i]
 }
 
-func gpuRows(gpus []sizeOffer, cur string) []tui.GPUChoice {
-	rows := make([]tui.GPUChoice, len(gpus))
-	for i, s := range gpus {
-		shape := fmt.Sprintf("%d vCPU · %d GiB · Dedicated machine", s.VCPUs, s.MemoryGiB)
-		if v := s.vram(); v != "" {
-			shape = v + " · " + shape
+var offerHeader = []string{"MACHINE", "vCPU", "MEMORY", "GPU", "PER HOUR", "FREE", "REGION", "CPU"}
+
+var cpuMarks = strings.NewReplacer("(R)", "", "(r)", "", "(TM)", "", "(tm)", "")
+
+func offerRows(offers []offer) []tui.Choice {
+	or := func(s string) string {
+		if s == "" {
+			return "-"
 		}
-		r := tui.GPUChoice{Title: s.title(), Shape: shape, Free: s.Free == nil || *s.Free > 0, Offer: "None free now"}
+		return s
+	}
+	rows := make([]tui.Choice, len(offers))
+	for i, s := range offers {
+		machine, gpu, price, free := s.Machine, "-", "-", "yes"
+		if machine == "" {
+			machine = s.label()
+		}
+		picked := fmt.Sprintf("%s · %d vCPU · %d GiB", machine, s.VCPUs, s.MemoryGiB)
+		if s.GPUs > 0 {
+			gpu = s.title()
+			picked = machine + " · " + gpu
+		}
 		if s.PerHour != nil {
-			r.Price = money(cur, *s.PerHour) + " / hour"
+			price = money(s.Currency, *s.PerHour)
+			picked += " · " + price + " / hour"
 		}
-		if r.Free {
-			r.Offer = "available"
-			if s.Free != nil {
-				r.Offer = fmt.Sprintf("%d available", *s.Free)
-			}
-			if r.Price != "" {
-				r.Offer += " · " + r.Price
-			}
+		switch {
+		case !s.free():
+			free = "none"
+		case s.Free != nil:
+			free = fmt.Sprint(*s.Free)
 		}
-		rows[i] = r
+		rows[i] = tui.Choice{Free: s.free(), Picked: picked, Cells: []string{machine, fmt.Sprint(s.VCPUs), fmt.Sprintf("%d GiB", s.MemoryGiB), gpu, price, free,
+			or(s.Region), or(strings.Join(strings.Fields(cpuMarks.Replace(s.CPUModel)), " "))}}
 	}
 	return rows
 }
 
+func offerByID(c *config, id string) (offer, bool) {
+	all, _ := offersOn(c)
+	for _, s := range all {
+		if s.ID == id {
+			return s, true
+		}
+	}
+	size := id[strings.LastIndex(id, ":")+1:]
+	return offer{ID: id, GPUs: proto.SizeGPUs(size), GPUModel: proto.SizeModel(size)}, false
+}
+
 // gpuOffer is size's entry among the platform's GPU sizes, and whether it
 // is listed there; a size not listed is known by its name alone.
-func gpuOffer(c *config, size string) (sizeOffer, bool) {
+func gpuOffer(c *config, size string) (offer, bool) {
 	for _, s := range gpuSizes(c) {
 		if s.Name == size && s.GPUs > 0 {
 			return s, true
 		}
 	}
-	return sizeOffer{Name: size, GPUs: proto.SizeGPUs(size), GPUModel: proto.SizeModel(size)}, false
+	return offer{Name: size, GPUs: proto.SizeGPUs(size), GPUModel: proto.SizeModel(size)}, false
 }
 
 func afford(balance, perHour, burn float64) (int, bool) {
@@ -191,19 +281,90 @@ func shellJoin(args []string) string {
 	return strings.Join(q, " ")
 }
 
+func pageLine(k, v string) { fmt.Fprintf(os.Stderr, "  %-10s %s\n", k, v) }
+
+func dataNote(args []string) string {
+	name, _ := keycmd.NameOfNew(args)
+	return fmt.Sprintf("on that machine only; a copy elsewhere exists only if you make one: %s backup new %s", prog, name)
+}
+
+func hourCovered(c *config, what string, perHour float64, cur string, yes bool) (string, string) {
+	var bill struct {
+		Currency    string  `json:"currency"`
+		Balance     float64 `json:"balance"`
+		BurnPerHour float64 `json:"burn_per_hour"`
+	}
+	out, err := entryOutput(c, "billing", "--json")
+	if err == nil {
+		err = json.Unmarshal(out, &bill)
+	}
+	// Only a platform without billing (the entry point's "billing is
+	// not in use here") rents without a balance; any other failure to
+	// see the balance rents nothing.
+	if err != nil && !strings.Contains(err.Error(), billingNotInUse) {
+		os.Exit(failNext(clierr.Failed, prog+" billing", "your balance could not be read (%v), so it is not known to pay an hour of %s (%s): nothing was rented; try again. next: %s billing", err, what, money(cur, perHour), prog))
+	}
+	if err != nil {
+		return "", cur
+	}
+	if cur == "" {
+		cur = bill.Currency
+	}
+	hours, ok := afford(bill.Balance, perHour, bill.BurnPerHour)
+	if !ok {
+		with := ""
+		if bill.BurnPerHour > 0 {
+			with = fmt.Sprintf(" with what runs now (%s / hour)", money(cur, bill.BurnPerHour))
+		}
+		os.Exit(failNext(clierr.Failed, prog+" billing", "your balance, %s, is less than one hour of %s (%s)%s: add credit first (%s billing topup AMOUNT). next: %s billing", money(cur, bill.Balance), what, money(cur, perHour), with, prog, prog))
+	}
+	if yes {
+		return fmt.Sprintf("balance %s, %s", money(cur, bill.Balance), aboutHours(hours)), cur
+	}
+	balance := fmt.Sprintf("%s prepaid · %s at this rate", money(cur, bill.Balance), aboutHours(hours))
+	if bill.BurnPerHour > 0 {
+		balance += fmt.Sprintf(" with what runs now (%s / hour)", money(cur, bill.BurnPerHour))
+	}
+	return balance, cur
+}
+
+func showOffer(c *config, args []string, s offer) {
+	head := fmt.Sprintf("%s · %d vCPU · %d GiB", s.Machine, s.VCPUs, s.MemoryGiB)
+	for _, x := range []string{strings.Join(strings.Fields(cpuMarks.Replace(s.CPUModel)), " "), s.Region} {
+		if x != "" {
+			head += " · " + x
+		}
+	}
+	cur, balance := s.Currency, ""
+	if s.PerHour != nil && *s.PerHour > 0 {
+		balance, cur = hourCovered(c, s.label(), *s.PerHour, cur, false)
+	}
+	fmt.Fprintf(os.Stderr, "\n%s\n", head)
+	if s.PerHour != nil {
+		pageLine("Price", money(cur, *s.PerHour)+" / hour while it runs, billed by the second")
+	}
+	if balance != "" {
+		pageLine("Balance", balance)
+	}
+	pageLine("Data", dataNote(args))
+	fmt.Fprintln(os.Stderr)
+}
+
 // confirmGPU sees that a GPU machine is rented only on purpose: a launch
 // policy for it is accepted, a machine is free and the balance pays an
-// hour of it, and the owner has seen its price and said yes (-y without a
-// terminal). given is the owner's command line, for the one to run again.
-func confirmGPU(c *config, args, given []string, s sizeOffer, listed, yes bool) {
+// hour of it, and the owner has seen its price and said yes (on a terminal
+// always at its question, -y or not; without one, -y). given is the owner's command line, for the one to run again.
+func confirmGPU(c *config, args, given []string, s offer, listed, yes bool) []string {
 	gpuPolicy(args, s)
-	if listed && s.Free != nil && *s.Free == 0 {
-		os.Exit(failNext(clierr.Failed, prog+" sizes", "no %s machine is free now: each is rented whole, to one sandbox; try later. next: %s sizes", s.Name, prog))
+	if listed && !s.free() {
+		os.Exit(failNext(clierr.Failed, prog+" "+s.list(), "no %s machine is free now: each is rented whole, to one sandbox; try later. next: %s %s", s.label(), prog, s.list()))
 	}
 	asJSON := clierr.WantsJSON(args[1:])
-	if !yes && (!interactive() || asJSON) {
+	if interactive() && !asJSON {
+		yes = false
+	} else if !yes {
 		again := prog + " " + shellJoin(given) + " -y"
-		os.Exit(failNext(clierr.NeedsOwner, again, "%s is a whole GPU machine, rented by the hour: without a terminal to confirm on, it is rented only with -y: %s (%s sizes shows its price)", s.Name, again, prog))
+		os.Exit(failNext(clierr.NeedsOwner, again, "%s is a whole GPU machine, rented by the hour: without a terminal to confirm on, it is rented only with -y: %s (%s %s shows its price)", s.label(), again, prog, s.list()))
 	}
 
 	var prices priceList
@@ -211,56 +372,25 @@ func confirmGPU(c *config, args, given []string, s sizeOffer, listed, yes bool) 
 	if listed {
 		prices = *billingPrices(c)
 		perHour, priced = prices.SizePerHour[s.Name]
-		if !priced && s.PerHour != nil {
-			perHour, priced = *s.PerHour, true
+		if s.PerHour != nil && (!priced || s.ID != "") {
+			perHour, priced = *s.PerHour, s.ID == "" || *s.PerHour > 0
 		}
 	}
 	cur := prices.Currency
+	if s.Currency != "" {
+		cur = s.Currency
+	}
 	balance := ""
 	if priced && perHour > 0 {
-		var bill struct {
-			Currency    string  `json:"currency"`
-			Balance     float64 `json:"balance"`
-			BurnPerHour float64 `json:"burn_per_hour"`
-		}
-		out, err := entryOutput(c, "billing", "--json")
-		if err == nil {
-			err = json.Unmarshal(out, &bill)
-		}
-		// Only a platform without billing (the entry point's "billing is
-		// not in use here") rents without a balance; any other failure to
-		// see the balance rents nothing.
-		if err != nil && !strings.Contains(err.Error(), billingNotInUse) {
-			os.Exit(failNext(clierr.Failed, prog+" billing", "your balance could not be read (%v), so it is not known to pay an hour of %s (%s): nothing was rented; try again. next: %s billing", err, s.Name, money(cur, perHour), prog))
-		}
-		if err == nil {
-			if cur == "" {
-				cur = bill.Currency
-			}
-			hours, ok := afford(bill.Balance, perHour, bill.BurnPerHour)
-			if !ok {
-				with := ""
-				if bill.BurnPerHour > 0 {
-					with = fmt.Sprintf(" with what runs now (%s / hour)", money(cur, bill.BurnPerHour))
-				}
-				os.Exit(failNext(clierr.Failed, prog+" billing", "your balance, %s, is less than one hour of %s (%s)%s: add credit first (%s billing topup AMOUNT). next: %s billing", money(cur, bill.Balance), s.Name, money(cur, perHour), with, prog, prog))
-			}
-			balance = fmt.Sprintf("%s prepaid · %s at this rate", money(cur, bill.Balance), aboutHours(hours))
-			if bill.BurnPerHour > 0 {
-				balance += fmt.Sprintf(" with what runs now (%s / hour)", money(cur, bill.BurnPerHour))
-			}
-			if yes {
-				balance = fmt.Sprintf("balance %s, %s", money(cur, bill.Balance), aboutHours(hours))
-			}
-		}
+		balance, cur = hourCovered(c, s.label(), perHour, cur, yes)
 	}
 
 	if yes {
 		if !asJSON {
-			sum := fmt.Sprintf("Renting %s (%s)", s.Name, s.title())
+			sum := fmt.Sprintf("Renting %s (%s)", s.label(), s.title())
 			switch {
 			case !listed:
-				sum += " · price not known: it is not among " + prog + " sizes"
+				sum += " · price not known: it is not among " + prog + " " + s.list()
 			case priced:
 				sum += " · " + money(cur, perHour) + " / hour"
 			default:
@@ -270,8 +400,9 @@ func confirmGPU(c *config, args, given []string, s sizeOffer, listed, yes bool) 
 				sum += " · " + balance
 			}
 			fmt.Fprintln(os.Stderr, sum)
+			fmt.Fprintln(os.Stderr, "Its data is "+dataNote(args))
 		}
-		return
+		return append(args, "--gpu-confirmed")
 	}
 
 	res := fmt.Sprintf("%d GPUs", s.GPUs)
@@ -286,20 +417,20 @@ func confirmGPU(c *config, args, given []string, s sizeOffer, listed, yes bool) 
 		disk = d + " GiB"
 	}
 	res += " · disk: " + disk
-	line := func(k, v string) { fmt.Fprintf(os.Stderr, "  %-10s %s\n", k, v) }
-	fmt.Fprintf(os.Stderr, "\n%s · dedicated machine (%s)\n", s.title(), s.Name)
+	line := pageLine
+	fmt.Fprintf(os.Stderr, "\n%s · dedicated machine (%s)\n", s.title(), s.label())
 	line("Resources", res)
 	perr := prices.err
 	switch {
 	case !listed:
-		line("Price", "not known: "+s.Name+" is not among "+prog+" sizes; whether a machine is free is not known either")
+		line("Price", "not known: "+s.label()+" is not among "+prog+" "+s.list()+"; whether a machine is free is not known either")
 		line("Stopped", "the machine stays yours")
 	case priced:
 		line("Price", money(cur, perHour)+" / hour while it runs, billed by the second")
 		stopped := "the machine stays yours"
 		if perr == nil {
 			stopped += "; disk " + money(cur, prices.DiskGiBPerHour*730) + " per GiB-month"
-			if p, ok := prices.StoppedPerHour[s.Name]; ok {
+			if p, ok := prices.StoppedPerHour[s.size()]; ok {
 				stopped += ", plus " + money(cur, p) + " / hour"
 			}
 		}
@@ -312,6 +443,7 @@ func confirmGPU(c *config, args, given []string, s sizeOffer, listed, yes bool) 
 		line("Stopped", "the machine stays yours")
 	}
 	line("Delete", "frees the machine; its disk is removed")
+	line("Data", dataNote(args))
 	if balance != "" {
 		line("Balance", balance)
 	}
@@ -319,6 +451,7 @@ func confirmGPU(c *config, args, given []string, s sizeOffer, listed, yes bool) 
 		fmt.Fprintln(os.Stderr, "Not rented; nothing was created.")
 		os.Exit(1)
 	}
+	return append(args, "--gpu-confirmed")
 }
 
 func errText(err error) string {
@@ -330,7 +463,7 @@ func errText(err error) string {
 
 // gpuPolicy stops trajrl when no launch policy it would verify with is for
 // s's GPUs: the machine would be rented, and its unlock refused.
-func gpuPolicy(args []string, s sizeOffer) {
+func gpuPolicy(args []string, s offer) {
 	files := newLine(args).Own("policy")
 	if len(files) == 0 {
 		files, _ = policies()
@@ -340,7 +473,7 @@ func gpuPolicy(args []string, s sizeOffer) {
 			return
 		}
 	}
-	os.Exit(failNext(clierr.Failed, prog+" policy add FILE", "no launch policy you accept is for %s (%d × %s GPUs): its unlock would be refused, so nothing was rented. Add the policy for it with %s policy add FILE, or give -policy FILE", s.Name, s.GPUs, s.GPUModel, prog))
+	os.Exit(failNext(clierr.Failed, prog+" policy add FILE", "no launch policy you accept is for %s (%d × %s GPUs): its unlock would be refused, so nothing was rented. Add the policy for it with %s policy add FILE, or give -policy FILE", s.label(), s.GPUs, s.GPUModel, prog))
 }
 
 // newLine is args read as trajrl and the entry point read them

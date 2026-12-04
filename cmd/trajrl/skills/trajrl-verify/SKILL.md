@@ -16,8 +16,9 @@ then accept.
 - **Secrets stay unseen.** Key files, recovery phrases, passphrase files and SSH private keys are
   read only by `trajrl` itself. Pass their paths; leave their contents unopened and unprinted.
 - **Ask the human first, every time**, and wait for a clear yes, before running anything with one
-  of: `rm NAME --yes`, `-accept-older N`, `-accept-newer N`, `-accept-recovered`, `-first-boot`,
-  `rollback-accept NAME --yes`. A verdict is never a reason to skip that.
+  of: `rm NAME --yes`, `-accept-older N`, `-accept-newer N`, `-accept-shape SHAPE`,
+  `-accept-recovered`, `-first-boot`, `rollback-accept NAME --yes`. A verdict is never a reason to
+  skip that.
 - **No interactive screen.** Never run `trajrl dashboard` or `trajrl tui`; `trajrl status
   --json` says which sandboxes this machine has verified (`verified_host_key`, `last_verified`),
   and its `next` is the command to run next: run it until `next` is empty.

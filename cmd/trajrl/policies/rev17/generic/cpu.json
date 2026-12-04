@@ -1,10 +1,10 @@
 {
   "mrtd": "f9286d8bdd70ddd37d2affa7cd6e41deb7895a6bcdf0fc71d7182a3f6a5f06caf61b328fd5d168d54aa67e480a4ca2a3",
-  "rtmr0": "171f672534a460e4bd64c84e19d9250a550fffb3a7ee09d2914bb3f34e3ebb0aa62d2379b3298d57ede3a4462b573cc6",
+  "shape": "rev17",
   "rtmr1": "9d59871d0a5b996c544c61e77b4c47e84515a2fad0f41bb75ff6c1c6cb79846928b71e336fc272bbf6396fc380814a28",
   "rtmr2": "be37e1c9ef9eabcb308566fdb7796f69857368b2933f4e5480ad100fd671008ed1550e463bf26cdac34e0bfcf5f07fc8",
   "td_attributes": "0000001000000000",
   "xfam": "e702000000000000",
   "bind_mrconfigid": true,
-  "name": "large"
+  "name": "cpu"
 }
