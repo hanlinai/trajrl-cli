@@ -18,18 +18,30 @@ import (
 // offer is one entry of the entry point's "offers --json" (ID), or of
 // its "sizes --json" (Name).
 type offer struct {
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	Machine   string   `json:"machine"`
-	Region    string   `json:"region"`
-	CPUModel  string   `json:"cpu_model"`
-	VCPUs     int      `json:"vcpus"`
-	MemoryGiB int      `json:"memory_gib"`
-	GPUs      int      `json:"gpus"`
-	GPUModel  string   `json:"gpu_model"`
-	Free      *int     `json:"free"`
-	PerHour   *float64 `json:"per_hour"`
-	Currency  string   `json:"currency"`
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	Machine    string   `json:"machine"`
+	Region     string   `json:"region"`
+	CPUModel   string   `json:"cpu_model"`
+	VCPUs      int      `json:"vcpus"`
+	MemoryGiB  int      `json:"memory_gib"`
+	GPUs       int      `json:"gpus"`
+	GPUModel   string   `json:"gpu_model"`
+	Free       *int     `json:"free"`
+	PerHour    *float64 `json:"per_hour"`
+	Currency   string   `json:"currency"`
+	DiskGiB    int      `json:"disk_gib"`
+	MaxDiskGiB int      `json:"max_disk_gib"`
+}
+
+func (s offer) disk() string {
+	switch {
+	case s.DiskGiB == 0:
+		return ""
+	case s.MaxDiskGiB > s.DiskGiB:
+		return fmt.Sprintf("%d-%d GiB", s.DiskGiB, s.MaxDiskGiB)
+	}
+	return fmt.Sprintf("%d GiB", s.DiskGiB)
 }
 
 func (s offer) label() string {
@@ -193,7 +205,7 @@ func pickOffer(c *config, gpuOnly bool) *offer {
 	return &rows[i]
 }
 
-var offerHeader = []string{"MACHINE", "vCPU", "MEMORY", "GPU", "PER HOUR", "FREE", "REGION", "CPU"}
+var offerHeader = []string{"MACHINE", "vCPU", "MEMORY", "DISK", "GPU", "PER HOUR", "FREE", "REGION", "CPU"}
 
 var cpuMarks = strings.NewReplacer("(R)", "", "(r)", "", "(TM)", "", "(tm)", "")
 
@@ -215,6 +227,9 @@ func offerRows(offers []offer) []tui.Choice {
 			gpu = s.title()
 			picked = machine + " · " + gpu
 		}
+		if d := s.disk(); d != "" {
+			picked += " · " + d + " disk"
+		}
 		if s.PerHour != nil {
 			price = money(s.Currency, *s.PerHour)
 			picked += " · " + price + " / hour"
@@ -225,7 +240,7 @@ func offerRows(offers []offer) []tui.Choice {
 		case s.Free != nil:
 			free = fmt.Sprint(*s.Free)
 		}
-		rows[i] = tui.Choice{Free: s.free(), Picked: picked, Cells: []string{machine, fmt.Sprint(s.VCPUs), fmt.Sprintf("%d GiB", s.MemoryGiB), gpu, price, free,
+		rows[i] = tui.Choice{Free: s.free(), Picked: picked, Cells: []string{machine, fmt.Sprint(s.VCPUs), fmt.Sprintf("%d GiB", s.MemoryGiB), or(s.disk()), gpu, price, free,
 			or(s.Region), or(strings.Join(strings.Fields(cpuMarks.Replace(s.CPUModel)), " "))}}
 	}
 	return rows
@@ -328,6 +343,19 @@ func hourCovered(c *config, what string, perHour float64, cur string, yes bool) 
 	return balance, cur
 }
 
+func diskNote(args []string, s offer) string {
+	asked := newLine(args).EntryValue("disk")
+	switch {
+	case s.DiskGiB > 0 && s.MaxDiskGiB <= s.DiskGiB:
+		return fmt.Sprintf("%d GiB, this machine's own: it is not chosen and does not grow", s.DiskGiB)
+	case asked != "":
+		return asked + " GiB"
+	case s.DiskGiB > 0:
+		return fmt.Sprintf("%d GiB (--disk GIB: up to %d)", s.DiskGiB, s.MaxDiskGiB)
+	}
+	return "the platform's default"
+}
+
 func showOffer(c *config, args []string, s offer) {
 	head := fmt.Sprintf("%s · %d vCPU · %d GiB", s.Machine, s.VCPUs, s.MemoryGiB)
 	for _, x := range []string{strings.Join(strings.Fields(cpuMarks.Replace(s.CPUModel)), " "), s.Region} {
@@ -342,6 +370,9 @@ func showOffer(c *config, args []string, s offer) {
 	fmt.Fprintf(os.Stderr, "\n%s\n", head)
 	if s.PerHour != nil {
 		pageLine("Price", money(cur, *s.PerHour)+" / hour while it runs, billed by the second")
+	}
+	if d := s.disk(); d != "" {
+		pageLine("Disk", diskNote(args, s))
 	}
 	if balance != "" {
 		pageLine("Balance", balance)
@@ -412,11 +443,7 @@ func confirmGPU(c *config, args, given []string, s offer, listed, yes bool) []st
 	if s.VCPUs > 0 {
 		res += fmt.Sprintf(" · %d vCPU · %d GiB", s.VCPUs, s.MemoryGiB)
 	}
-	disk := "the platform's default"
-	if d := newLine(args).EntryValue("disk"); d != "" {
-		disk = d + " GiB"
-	}
-	res += " · disk: " + disk
+	res += " · disk: " + diskNote(args, s)
 	line := pageLine
 	fmt.Fprintf(os.Stderr, "\n%s · dedicated machine (%s)\n", s.title(), s.label())
 	line("Resources", res)

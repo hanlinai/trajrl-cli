@@ -279,9 +279,13 @@ func TestMoneyAndHours(t *testing.T) {
 		t.Errorf("aboutHours: %q %q", aboutHours(1), aboutHours(6))
 	}
 	ph := 72.0
-	rows := offerRows([]offer{{ID: "g1:h100x2", Machine: "g1", VCPUs: 30, MemoryGiB: 120, GPUs: 2, GPUModel: "h100", PerHour: &ph, Currency: "EUR", CPUModel: "INTEL(R) XEON(R) PLATINUM 8575C"}})
-	if got := strings.Join(rows[0].Cells, "|"); got != "g1|30|120 GiB|2 × NVIDIA H100|72.00 EUR|yes|-|INTEL XEON PLATINUM 8575C" || rows[0].Picked != "g1 · 2 × NVIDIA H100 · 72.00 EUR / hour" || !rows[0].Free {
+	rows := offerRows([]offer{{ID: "g1:h100x2", Machine: "g1", VCPUs: 30, MemoryGiB: 120, GPUs: 2, GPUModel: "h100", PerHour: &ph, Currency: "EUR", CPUModel: "INTEL(R) XEON(R) PLATINUM 8575C", DiskGiB: 200, MaxDiskGiB: 200},
+		{ID: "c1:1c2g", Machine: "c1", VCPUs: 1, MemoryGiB: 2, DiskGiB: 10, MaxDiskGiB: 100}, {Name: "small", VCPUs: 1, MemoryGiB: 2}})
+	if got := strings.Join(rows[0].Cells, "|"); got != "g1|30|120 GiB|200 GiB|2 × NVIDIA H100|72.00 EUR|yes|-|INTEL XEON PLATINUM 8575C" || rows[0].Picked != "g1 · 2 × NVIDIA H100 · 200 GiB disk · 72.00 EUR / hour" || !rows[0].Free {
 		t.Errorf("offerRows: %+v", rows[0])
+	}
+	if rows[1].Cells[3] != "10-100 GiB" || rows[2].Cells[3] != "-" {
+		t.Errorf("offerRows: the disk of a menu host's row %q, of a size's %q", rows[1].Cells[3], rows[2].Cells[3])
 	}
 }
 
