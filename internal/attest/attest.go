@@ -39,7 +39,8 @@ type Policy struct {
 	// MRTD measures the TD firmware image as loaded by the VMM.
 	MRTD string `json:"mrtd"`
 	// RTMR0: firmware configuration (TD HOB, ACPI). Tied to the VM shape.
-	RTMR0 string `json:"rtmr0"`
+	RTMR0 string `json:"rtmr0,omitempty"`
+	Shape string `json:"shape,omitempty"`
 	// RTMR1: the UKI (kernel + initrd + cmdline) and boot-disk GPT.
 	RTMR1 string `json:"rtmr1"`
 	// RTMR2: measurements made by the UKI stub / kernel EFI stub.
@@ -77,6 +78,9 @@ func (p *Policy) decode() (*policyBytes, error) {
 			return nil, fmt.Errorf("policy %s: want %d hex bytes", name, n)
 		}
 		return b, nil
+	}
+	if p.Shape != "" {
+		return nil, fmt.Errorf("policy %s stands for every shape of launch environment %s: it is resolved for a TD's vCPUs and memory before a quote is checked against it", p.Name, p.Shape)
 	}
 	var b policyBytes
 	var err error
@@ -141,11 +145,15 @@ func LoadPolicy(path string) (*Policy, error) {
 	if err := d.Decode(&p); err != nil {
 		return nil, fmt.Errorf("policy %s: %w", path, err)
 	}
-	if _, err := p.decode(); err != nil {
-		return nil, err
-	}
 	if p.Name == "" {
 		p.Name = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	}
+	one, err := p.For(1, 2)
+	if err != nil {
+		return nil, fmt.Errorf("policy %s: %w", path, err)
+	}
+	if _, err := one.decode(); err != nil {
+		return nil, err
 	}
 	return &p, nil
 }

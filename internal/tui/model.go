@@ -82,7 +82,6 @@ const (
 	inNone inputKind = iota
 	inFilter
 	inNewName
-	inNewSize
 	inDelete
 )
 
@@ -117,7 +116,6 @@ type Model struct {
 
 	input   inputKind
 	ti      textinput.Model
-	newName string
 	delName string
 
 	current string // the command line at the bottom
@@ -442,7 +440,7 @@ func (m *Model) key(k tea.KeyMsg) tea.Cmd {
 		if m.input == inDelete {
 			m.sayK(kOff, "not deleted")
 		}
-		if m.input == inNewName || m.input == inNewSize {
+		if m.input == inNewName {
 			m.sayK(kOff, "no new sandbox")
 		}
 		m.input = inNone
@@ -463,10 +461,7 @@ func (m *Model) key(k tea.KeyMsg) tea.Cmd {
 				m.sayK(kOff, "no new sandbox")
 				return nil
 			}
-			m.newName = v
-			return m.ask(inNewSize, "size › ", "")
-		case inNewSize:
-			return m.run(newAction(m.o.Prog, m.newName, v))
+			return m.run(newAction(m.o.Prog, v))
 		case inDelete:
 			if v == "" || v != m.delName {
 				m.say(true, "not deleted: type %s exactly to delete it", m.delName)

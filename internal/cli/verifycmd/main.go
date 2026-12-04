@@ -53,6 +53,7 @@ import (
 
 	"github.com/hanlinai/trajrl-cli/internal/attest"
 	"github.com/hanlinai/trajrl-cli/internal/cli/clierr"
+	"github.com/hanlinai/trajrl-cli/internal/cli/policyset"
 	"github.com/hanlinai/trajrl-cli/internal/gpuattest"
 	"github.com/hanlinai/trajrl-cli/internal/ownerkey"
 	"github.com/hanlinai/trajrl-cli/internal/proto"
@@ -223,6 +224,74 @@ func verdictOf(rep *userverify.Report, err error, id string, at time.Time) Verdi
 	return v
 }
 
+func shapeOf(t userverify.Target, given, recordDir string) (vcpus, memoryGiB int, err error) {
+	var st *ownerkey.State
+	if recordDir != "" {
+		if st, err = ownerkey.OpenState(filepath.Join(recordDir, "sandboxes.json"), filepath.Join(recordDir, "known_hosts")); err != nil {
+			return 0, 0, err
+		}
+	}
+	recorded := func(id string) (int, int) {
+		if st != nil {
+			if r := st.Get(id); r != nil {
+				return r.VCPUs, r.MemoryGiB
+			}
+		}
+		return 0, 0
+	}
+	if t.Entry == "" {
+		rv, rm := recorded(t.ID)
+		if given == "" {
+			return rv, rm, nil
+		}
+		v, m, ok := proto.ParseShape(given)
+		if !ok {
+			return 0, 0, fmt.Errorf("-shape %s: a shape is vCPUs and GiB of memory as 4c16g", given)
+		}
+		if rv > 0 && (rv != v || rm != m) {
+			return 0, 0, fmt.Errorf("-shape %s was given; your record says %s is %s", given, t.ID, proto.ShapeName(rv, rm))
+		}
+		return v, m, nil
+	}
+	if given != "" {
+		return 0, 0, errors.New("-shape goes with -addr: by name, the platform says the sandbox's vCPUs and memory, and your record of it is compared with them")
+	}
+	entry, err := userverify.DialEntry(t.Entry, t.EntryKey, t.Auth)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer entry.Close()
+	out, err := ownerkey.RunEntry(entry, []string{"show", t.Name, "--json"})
+	if err != nil {
+		return 0, 0, fmt.Errorf("show %s: %w", t.Name, err)
+	}
+	var told struct {
+		ID        string `json:"id"`
+		State     string `json:"state"`
+		Size      string `json:"size"`
+		VCPUs     int    `json:"vcpus"`
+		MemoryGiB int    `json:"memory_gib"`
+		GPUs      int    `json:"gpus"`
+	}
+	if json.Unmarshal([]byte(out), &told) != nil || !proto.ValidSandboxID(told.ID) {
+		return 0, 0, errors.New("the entry point's answer about the sandbox could not be read")
+	}
+	if told.State != "running" {
+		return 0, 0, fmt.Errorf("%s is %s; only a running sandbox can be asked", t.Name, told.State)
+	}
+	if told.GPUs > 0 || proto.SizeGPUs(told.Size) > 0 {
+		return 0, 0, nil
+	}
+	if told.VCPUs < 1 || told.MemoryGiB < 1 {
+		return 0, 0, fmt.Errorf("the platform does not say how many vCPUs and how much memory %s has (show %s --json), and its launch policy is computed from them", t.Name, t.Name)
+	}
+	if rv, rm := recorded(told.ID); rv > 0 && (rv != told.VCPUs || rm != told.MemoryGiB) {
+		return 0, 0, fmt.Errorf("the platform says %s is %s (%d vCPUs, %d GiB of memory); your record says %s. If you moved it from another machine of yours, this machine's record follows at its next start here: %s", t.Name,
+			proto.ShapeName(told.VCPUs, told.MemoryGiB), told.VCPUs, told.MemoryGiB, proto.ShapeName(rv, rm), ownerkey.Command("start "+t.Name+" -accept-shape "+proto.ShapeName(told.VCPUs, told.MemoryGiB)))
+	}
+	return told.VCPUs, told.MemoryGiB, nil
+}
+
 // Main is sbxverify, its command line os.Args.
 func Main() { MainWith(os.Args[1:], Options{}) }
 
@@ -249,6 +318,7 @@ func MainWith(args []string, opt Options) {
 	if opt.OwnerDir != "" {
 		owner = fs.Bool("owner", false, "the sandbox must have been unlocked with your key (the key file in "+opt.OwnerDir+"): -owner-key "+opt.OwnerDir)
 	}
+	shape := fs.String("shape", "", "with -addr: the TD's vCPUs and GiB of memory as 4c16g, for a launch policy that is computed from them")
 	passFile := fs.String("passphrase-file", "", "with -owner-key: a file only you can read holding the key file's passphrase (default: asked on the terminal)")
 	record := fs.String("record", sbxapi.DefaultPinFile(), "after VERIFIED, record the host key the TD vouched for here, for sbxapi to pin (\"\" records nothing)")
 	asJSON := fs.Bool("json", false, "print the verdict and the verified quote's facts as one JSON object on stdout (the account for people goes to stderr); the exit status is the same")
@@ -314,20 +384,9 @@ func MainWith(args []string, opt Options) {
 		}
 		die(errors.New("-policy is required: without the measurements you expect there is nothing to compare the sandbox with"))
 	}
-	// The production verifier and nothing else: Intel's root of trust,
-	// Intel's collateral fetched now, every TCB level required UpToDate.
-	// There is no flag for an exception.
-	v := &attest.TDX{}
-	for i, f := range policies {
-		p, err := attest.LoadPolicy(f)
-		if err != nil {
-			die(err)
-		}
-		if i == 0 {
-			v.Policy = p
-		} else {
-			v.Also = append(v.Also, p)
-		}
+	pols, err := policyset.Load(policies)
+	if err != nil {
+		die(err)
 	}
 	id, err := userverify.LoadIdentity(*keyFile)
 	if err != nil {
@@ -359,7 +418,21 @@ func MainWith(args []string, opt Options) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
-	rep, err := userverify.Check(ctx, t, v)
+	recordDir := *ownerDir
+	if recordDir == "" {
+		recordDir = opt.OwnerDir
+	}
+	vcpus, memoryGiB, err := shapeOf(t, *shape, recordDir)
+	var rep *userverify.Report
+	if err == nil {
+		// The production verifier and nothing else: Intel's root of trust,
+		// Intel's collateral fetched now, every TCB level required UpToDate.
+		// There is no flag for an exception.
+		var v *attest.TDX
+		if v, err = policyset.Verifier(pols, vcpus, memoryGiB); err == nil {
+			rep, err = userverify.Check(ctx, t, v)
+		}
+	}
 	// With -json the one object goes to stdout, and the account for people
 	// to stderr.
 	out := io.Writer(os.Stdout)
@@ -406,6 +479,9 @@ func MainWith(args []string, opt Options) {
   this session     the quote carries the SSH host key this session was authenticated with:
                    %s
 `, rep.SandboxID, q.PlatformTCB, q.ModuleTCBStatus, q.QETCBStatus, q.Policy, q.MRTD, q.RTMRs[1], rep.SandboxID, rep.Nonce[:16], rep.HostKey)
+	if vcpus > 0 {
+		fmt.Fprintf(out, "  shape            %d vCPUs, %d GiB of memory: RTMR0 is the value computed for them\n", vcpus, memoryGiB)
+	}
 	if rep.UnlockedByOwner {
 		fmt.Fprintln(out, "  your key         RTMR3 commits to the disk secret your key gives this sandbox: you unlocked it, nobody else")
 	}

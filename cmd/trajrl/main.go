@@ -49,6 +49,7 @@ var handlers = map[string]func(args []string) int{
 	"new":          bootCmd,
 	"start":        bootCmd,
 	"unlock":       bootCmd,
+	"restore":      restoreCmd,
 	"known-hosts":  knownHostsCmd,
 	"rename":       renameCmd,
 	"verify":       verifyCmd,

@@ -96,7 +96,68 @@ type Unlock struct {
 	KeyStatement string
 	// Size is the sandbox's size: the one asked for at 'new', the
 	// platform's word otherwise. A size named <model>x<n> expects n GPUs.
-	Size string
+	Size             string
+	VCPUs, MemoryGiB int
+	AcceptShape      string
+}
+
+func (u *Unlock) shape() string {
+	if u.VCPUs > 0 {
+		return proto.ShapeName(u.VCPUs, u.MemoryGiB)
+	}
+	if proto.SizeGPUs(u.Size) > 0 {
+		return u.Size
+	}
+	return ""
+}
+
+func (u *Unlock) accepted() string {
+	s := ""
+	if u.AcceptOlder != 0 {
+		s += fmt.Sprintf(" -accept-older %d", u.AcceptOlder)
+	}
+	if u.AcceptNewer != 0 {
+		s += fmt.Sprintf(" -accept-newer %d", u.AcceptNewer)
+	}
+	return s
+}
+
+func (u *Unlock) acceptedShape() string {
+	if u.AcceptShape == "" {
+		return ""
+	}
+	return " -accept-shape " + u.AcceptShape
+}
+
+func (u *Unlock) checkShape(rec *Record, out *Outcome) error {
+	now := u.shape()
+	said := "names no shape for " + u.Name
+	if now != "" {
+		said = "says " + u.Name + " is " + now
+	}
+	if u.VCPUs > 0 {
+		said += fmt.Sprintf(" (%d vCPUs, %d GiB of memory)", u.VCPUs, u.MemoryGiB)
+	}
+	if u.AcceptShape != "" && u.AcceptShape != now {
+		return fmt.Errorf("REFUSED: -accept-shape %s was given, and the platform %s now. Nothing was sent", u.AcceptShape, said)
+	}
+	if rec == nil || u.New || rec.VCPUs == 0 {
+		if rec != nil && !u.New && rec.Provisioned && rec.GPUs == 0 && u.VCPUs > 0 && u.AcceptShape == "" {
+			out.Notes = append(out.Notes, fmt.Sprintf("your record had no shape for %s: %d vCPUs and %d GiB of memory, the platform's word, is recorded now, and a start at another shape is refused unless you accept it", u.Name, u.VCPUs, u.MemoryGiB))
+		}
+		return nil
+	}
+	was := fmt.Sprintf("%s (%d vCPUs, %d GiB of memory)", proto.ShapeName(rec.VCPUs, rec.MemoryGiB), rec.VCPUs, rec.MemoryGiB)
+	switch {
+	case now == proto.ShapeName(rec.VCPUs, rec.MemoryGiB):
+		return nil
+	case u.AcceptShape != "":
+		out.Notes = append(out.Notes, fmt.Sprintf("-accept-shape %s: your record said %s was %s; it now says %s", now, u.Name, was, now))
+		return nil
+	case now == "":
+		return fmt.Errorf("REFUSED: your record says %s is %s; the platform %s now. Nothing was sent", u.Name, was, said)
+	}
+	return fmt.Errorf("REFUSED: your record says %s is %s; the platform %s now. Nothing was sent, and the sandbox stops.\nIf that is your doing (a restore onto another offer, a resize), run: %s", u.Name, was, said, Command(fmt.Sprintf("start %s -accept-shape %s%s", u.Name, now, u.accepted())))
 }
 
 // Outcome is what an unlock established.
@@ -239,6 +300,9 @@ func (u *Unlock) Serve(raw net.Conn) (*Outcome, error) {
 	}
 	if byName := u.State.ByName(u.Name); byName != nil && byName.ID != u.SandboxID && !u.New {
 		return refuse(fmt.Errorf("the platform says %q is %s; your record says %q is %s. If %q was deleted and made again, unlock it with 'new' or remove its record", u.Name, u.SandboxID, u.Name, byName.ID, u.Name))
+	}
+	if err := u.checkShape(rec, out); err != nil {
+		return refuse(err)
 	}
 
 	nonce := make([]byte, proto.NonceLen)
@@ -392,6 +456,7 @@ func (u *Unlock) Serve(raw net.Conn) (*Outcome, error) {
 		return refuse(fmt.Errorf("the TD reported boot epoch %d; your record is at %d, which allows no such answer", next, rec.Epoch))
 	}
 	rec.Provisioned, rec.Epoch, rec.Policy = true, next, pol
+	rec.VCPUs, rec.MemoryGiB = u.VCPUs, u.MemoryGiB
 	if gpu != nil {
 		rec.GPUs, rec.GPUModel, rec.NVSwitches = gpu.Count, gpu.Model, gpu.NVSwitches
 	}
@@ -497,7 +562,7 @@ func (u *Unlock) firstBoot(c *tls.Conn, enc *json.Encoder, rec *Record, m *proto
 	// So does the image it was asked to be made of (#112): its running TD
 	// must show it in RTMR3, which sbxverify -owner-key checks.
 	r := Record{ID: u.SandboxID, Name: u.Name, Provisioned: true, Epoch: 1, SSHHostKey: key, Policy: pol,
-		Image: u.Image, ImageDigest: ImageDigestOf(u.Image)}
+		Image: u.Image, ImageDigest: ImageDigestOf(u.Image), VCPUs: u.VCPUs, MemoryGiB: u.MemoryGiB}
 	if out.GPU != nil {
 		r.GPUs, r.GPUModel, r.NVSwitches = out.GPU.Count, out.GPU.Model, out.GPU.NVSwitches
 	}
@@ -533,9 +598,9 @@ func (u *Unlock) rollback(rec *Record, m *proto.Msg, pol string, out *Outcome) (
 	}
 	switch {
 	case d < rec.Epoch:
-		return out, fmt.Errorf("REFUSED: this disk is at boot %d; your record says %d (older by %d boots): the platform put back an older copy of %s's disk, and the sandbox stops.%s\nIf this is the snapshot you restored, run: %s", d, rec.Epoch, rec.Epoch-d, u.Name, given, Command(fmt.Sprintf("start %s -accept-older %d", u.Name, d)))
+		return out, fmt.Errorf("REFUSED: this disk is at boot %d; your record says %d (older by %d boots): the platform put back an older copy of %s's disk, and the sandbox stops.%s\nIf this is the snapshot you restored, run: %s", d, rec.Epoch, rec.Epoch-d, u.Name, given, Command(fmt.Sprintf("start %s -accept-older %d%s", u.Name, d, u.acceptedShape())))
 	case d > rec.Epoch+1:
-		return out, fmt.Errorf("REFUSED: this disk is at boot %d, newer than your record %d; the sandbox stops.%s\nIf you started it from another machine of yours, run: %s", d, rec.Epoch, given, Command(fmt.Sprintf("start %s -accept-newer %d", u.Name, d)))
+		return out, fmt.Errorf("REFUSED: this disk is at boot %d, newer than your record %d; the sandbox stops.%s\nIf you started it from another machine of yours, run: %s", d, rec.Epoch, given, Command(fmt.Sprintf("start %s -accept-newer %d%s", u.Name, d, u.acceptedShape())))
 	}
 	return out, fmt.Errorf("the TD refused its disk at boot epoch %d, which your record (%d) accepts", d, rec.Epoch)
 }

@@ -75,33 +75,58 @@ func newFirst(args []string) []string {
 	if len(line.Entry("size")) > 1 {
 		os.Exit(failNext(clierr.Usage, "", "--size is given more than once: give it once"))
 	}
+	asked, err := line.Asked()
+	if err != nil {
+		os.Exit(failNext(clierr.Usage, "", "%v", err))
+	}
+	chosen := asked.Offer != "" || asked.AtLeast || len(line.Entry("max-price")) > 0 || len(line.Entry("size")) > 0
+	if gpu && chosen {
+		os.Exit(failNext(clierr.Usage, "", "--gpu picks the machine: give --gpu or --offer, --vcpus, --memory, --max-price, not both"))
+	}
 	if msg, next := newBlocked(args); msg != "" {
 		os.Exit(failNext(clierr.Failed, next, "%s", msg))
 	}
 	pick := interactive() && !clierr.WantsJSON(args[1:])
 	if gpu && !pick {
-		os.Exit(failNext(clierr.NeedsOwner, prog+" sizes", "--gpu picks a GPU machine on a terminal; without one, choose its size from %s sizes and give %s new [NAME] --size SIZE -y. next: %s sizes", prog, prog, prog))
+		os.Exit(failNext(clierr.NeedsOwner, prog+" offers", "--gpu picks a GPU machine on a terminal; without one, choose it from %s offers and give %s new [NAME] --offer ID -y. next: %s offers", prog, prog, prog))
 	}
 	ask := !yes && pick
 	newPolicies(args, ask)
 	c := loadConfigOrEmpty()
-	var offer sizeOffer
-	if gpu {
-		offer = pickGPU(c)
+	var picked *offer
+	if gpu || ask && !chosen {
+		picked = pickOffer(c, gpu)
 	}
 	named, at := keycmd.NameOfNew(args)
 	if named == "" {
 		args = slices.Insert(args, at, newName())
 	}
 	// A GPU size boots only its own image (the platform's gpu image), so it is never asked for one.
-	gpuSize := gpu
-	if gpu {
-		args = append(args, "--size", offer.Name)
-		confirmGPU(c, args, given, offer, true, yes)
-	} else if size := line.EntryValue("size"); proto.SizeGPUs(size) > 0 {
+	gpuSize := false
+	switch size := line.EntryValue("size"); {
+	case picked != nil:
+		if picked.ID != "" {
+			args = append(args, "--offer", picked.ID)
+		} else {
+			args = append(args, "--size", picked.Name)
+		}
+		if gpuSize = picked.GPUs > 0 || proto.SizeGPUs(picked.size()) > 0; gpuSize {
+			args = confirmGPU(c, args, given, *picked, true, yes)
+		} else {
+			showOffer(c, args, *picked)
+		}
+	case asked.Offer != "" && asked.Size != "":
+		gpuSize = true
+		s, listed := offerByID(c, asked.Offer)
+		args = confirmGPU(c, args, given, s, listed, yes)
+	case asked.Offer != "" && ask:
+		if s, listed := offerByID(c, asked.Offer); listed {
+			showOffer(c, args, s)
+		}
+	case proto.SizeGPUs(size) > 0:
 		gpuSize = true
 		s, listed := gpuOffer(c, size)
-		confirmGPU(c, args, given, s, listed, yes)
+		args = confirmGPU(c, args, given, s, listed, yes)
 	}
 
 	if ask && named != "" && !gpuSize && !line.Image {

@@ -7,7 +7,7 @@
   r         trajrl start NAME                  stopped, or its start failed
   r         trajrl restart NAME                running
   d         trajrl rm NAME --yes               once you type NAME
-  n         trajrl new NAME --size SIZE        asks both
+  n         trajrl new NAME                    asks the name; pick a machine
   enter     details                            trajrl show NAME --json
   tab       next pane                          list, details, results
   j k ↑ ↓   move, or scroll the pane in focus

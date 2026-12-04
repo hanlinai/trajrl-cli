@@ -42,6 +42,9 @@ import (
 type sandboxView struct {
 	State     string `json:"state"`
 	Size      string `json:"size"`
+	VCPUs     int    `json:"vcpus"`
+	MemoryGiB int    `json:"memory_gib"`
+	GPUs      int    `json:"gpus"`
 	Recovered string `json:"recovered"`
 	URL       string `json:"https_url"`
 	Ports     []struct {

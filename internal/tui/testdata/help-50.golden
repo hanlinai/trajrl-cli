@@ -7,7 +7,7 @@
   r         trajrl start NAME
   r         trajrl restart NAME
   d         trajrl rm NAME --yes
-  n         trajrl new NAME --size SIZE
+  n         trajrl new NAME
   enter     details
   tab       next pane
   j k ↑ ↓   move, or scroll the pane in focus

@@ -12,7 +12,7 @@ import (
 // The entry point's commands the skills may name as "trajrl WORD": they are
 // forwarded (internal/control/sshd.go). Every other word must be a command
 // of trajrl's own table.
-var entryCommands = []string{"ls", "show", "sizes", "images", "wait", "stop", "restart", "rm", "share", "domain", "egress", "snapshot", "whoami"}
+var entryCommands = []string{"ls", "show", "offers", "sizes", "images", "wait", "stop", "restart", "rm", "share", "domain", "egress", "snapshot", "whoami"}
 
 // What no released binary may hold (release/build-owner-tools.sh), and the
 // skills are in the binary.
