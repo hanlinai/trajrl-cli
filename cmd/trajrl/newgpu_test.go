@@ -109,7 +109,7 @@ func TestNewGPUConfirm(t *testing.T) {
 	}
 
 	trajrl(t, "", "new", "-y", "--size", "h100x2")
-	if n := newSent(e); len(n) != 1 || !regexp.MustCompile(`^new box-[0-9a-f]{6} --size h100x2$`).MatchString(n[0]) {
+	if n := newSent(e); len(n) != 1 || !regexp.MustCompile(`^new box-[0-9a-f]{6} --size h100x2 --gpu-confirmed$`).MatchString(n[0]) {
 		t.Fatalf("new -y --size h100x2: the entry point was asked %q", n)
 	}
 
@@ -186,7 +186,7 @@ func TestNewUnlistedGPUSize(t *testing.T) {
 	if _, errs, _ := trajrl(t, "", "new", "-y", "--size", "h100x8"); !strings.Contains(errs, "Renting h100x8 (8 × NVIDIA H100) · price not known") {
 		t.Fatalf("new -y --size h100x8: %q", errs)
 	}
-	if n := newSent(e); len(n) != 1 || !strings.HasSuffix(n[0], " --size h100x8") {
+	if n := newSent(e); len(n) != 1 || !strings.HasSuffix(n[0], " --size h100x8 --gpu-confirmed") {
 		t.Fatalf("the entry point was asked %q", n)
 	}
 }

@@ -97,11 +97,11 @@ func newFirst(args []string) []string {
 	gpuSize := gpu
 	if gpu {
 		args = append(args, "--size", offer.Name)
-		confirmGPU(c, args, given, offer, true, yes)
+		args = confirmGPU(c, args, given, offer, true, yes)
 	} else if size := line.EntryValue("size"); proto.SizeGPUs(size) > 0 {
 		gpuSize = true
 		s, listed := gpuOffer(c, size)
-		confirmGPU(c, args, given, s, listed, yes)
+		args = confirmGPU(c, args, given, s, listed, yes)
 	}
 
 	if ask && named != "" && !gpuSize && !line.Image {

@@ -56,10 +56,13 @@ func verifyAll(c *config, rest []string) int {
 			pass = true
 		}
 	}
-	if owner && !pass && os.Getenv(ownerkey.PassphraseFileEnv) == "" {
-		// Each sandbox's check is a process of its own: it asks for no
-		// passphrase (exit status 3, as with no terminal).
-		return fail(clierr.NeedsOwner, "verify --all -owner asks for no passphrase: give -passphrase-file FILE or %s", ownerkey.PassphraseFileEnv)
+	if !pass && os.Getenv(ownerkey.PassphraseFileEnv) == "" {
+		if owner {
+			return fail(clierr.NeedsOwner, "verify --all -owner asks for no passphrase: give -passphrase-file FILE or %s", ownerkey.PassphraseFileEnv)
+		}
+		if _, err := os.Stat(ownerkey.KeyFileIn(keycmd.DefaultDir())); err == nil {
+			return fail(clierr.NeedsOwner, "verify --all checks the sandboxes you unlocked against your key, and asks for no passphrase: give -passphrase-file FILE or %s", ownerkey.PassphraseFileEnv)
+		}
 	}
 	out, err := entryOutput(c, "ls", "--json")
 	if err != nil {

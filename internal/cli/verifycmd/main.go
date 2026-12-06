@@ -300,6 +300,10 @@ func MainWith(args []string, opt Options) {
 	if owner != nil && *owner && *ownerDir == "" {
 		*ownerDir = opt.OwnerDir
 	}
+	auto := false
+	if *ownerDir == "" && opt.OwnerDir != "" && !given["owner"] && !given["owner-key"] && t.Name != "" && unlockedHere(opt.OwnerDir, t.Name) {
+		*ownerDir, auto = opt.OwnerDir, true
+	}
 	if parsed != nil {
 		parsed()
 	}
@@ -336,6 +340,9 @@ func MainWith(args []string, opt Options) {
 	t.Auth = id.Auth
 	if *ownerDir != "" {
 		m, err := ownerkey.OpenKeyFile(*ownerDir, *passFile)
+		if auto && errors.Is(err, ownerkey.ErrNeedsPassphrase) {
+			err = fmt.Errorf("%s was unlocked with your key, so its RTMR3 is checked against the value your key gives it, and that needs your key file's passphrase: run this on a terminal, or give -passphrase-file FILE or %s: %w", t.Name, ownerkey.PassphraseFileEnv, err)
+		}
 		if err != nil {
 			die(err)
 		}
@@ -443,4 +450,12 @@ What this does not tell you: who else could obtain this sandbox's disk key (that
 depends on where the service keeps its key broker), and whether the image is one
 you should trust (that depends on where your policy file came from).
 `)
+}
+
+func unlockedHere(dir, name string) bool {
+	if _, err := os.Stat(ownerkey.KeyFileIn(dir)); err != nil {
+		return false
+	}
+	st, err := ownerkey.OpenState(filepath.Join(dir, "sandboxes.json"), filepath.Join(dir, "known_hosts"))
+	return err == nil && st.ByName(name) != nil
 }

@@ -67,12 +67,15 @@ func money(currency string, v float64) string {
 	return sign + n + " " + currency
 }
 
-// gpuSizes is the entry point's sizes, nil if it cannot tell.
+// gpuSizes is the entry point's sizes; it stops trajrl when they cannot be read.
 func gpuSizes(c *config) []sizeOffer {
 	out, err := entryOutput(c, "sizes", "--json")
 	var all []sizeOffer
-	if err != nil || json.Unmarshal(out, &all) != nil {
-		return nil
+	if err == nil {
+		err = json.Unmarshal(out, &all)
+	}
+	if err != nil {
+		os.Exit(failNext(clierr.Failed, prog+" sizes", "the sizes on offer could not be read (%v), so whether a GPU machine is free, its price and whether your balance pays an hour of it are not known: nothing was rented; try again. next: %s sizes", err, prog))
 	}
 	return all
 }
@@ -193,15 +196,17 @@ func shellJoin(args []string) string {
 
 // confirmGPU sees that a GPU machine is rented only on purpose: a launch
 // policy for it is accepted, a machine is free and the balance pays an
-// hour of it, and the owner has seen its price and said yes (-y without a
-// terminal). given is the owner's command line, for the one to run again.
-func confirmGPU(c *config, args, given []string, s sizeOffer, listed, yes bool) {
+// hour of it, and the owner has seen its price and said yes (on a terminal
+// always at its question, -y or not; without one, -y). given is the owner's command line, for the one to run again.
+func confirmGPU(c *config, args, given []string, s sizeOffer, listed, yes bool) []string {
 	gpuPolicy(args, s)
 	if listed && s.Free != nil && *s.Free == 0 {
 		os.Exit(failNext(clierr.Failed, prog+" sizes", "no %s machine is free now: each is rented whole, to one sandbox; try later. next: %s sizes", s.Name, prog))
 	}
 	asJSON := clierr.WantsJSON(args[1:])
-	if !yes && (!interactive() || asJSON) {
+	if interactive() && !asJSON {
+		yes = false
+	} else if !yes {
 		again := prog + " " + shellJoin(given) + " -y"
 		os.Exit(failNext(clierr.NeedsOwner, again, "%s is a whole GPU machine, rented by the hour: without a terminal to confirm on, it is rented only with -y: %s (%s sizes shows its price)", s.Name, again, prog))
 	}
@@ -271,7 +276,7 @@ func confirmGPU(c *config, args, given []string, s sizeOffer, listed, yes bool) 
 			}
 			fmt.Fprintln(os.Stderr, sum)
 		}
-		return
+		return append(args, "--gpu-confirmed")
 	}
 
 	res := fmt.Sprintf("%d GPUs", s.GPUs)
@@ -319,6 +324,7 @@ func confirmGPU(c *config, args, given []string, s sizeOffer, listed, yes bool) 
 		fmt.Fprintln(os.Stderr, "Not rented; nothing was created.")
 		os.Exit(1)
 	}
+	return append(args, "--gpu-confirmed")
 }
 
 func errText(err error) string {
