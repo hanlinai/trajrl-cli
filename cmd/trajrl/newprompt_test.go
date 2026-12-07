@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -147,4 +148,79 @@ func TestAdoptSameRevisionPolicies(t *testing.T) {
 	if got, _ := policies(); len(got) != 1 {
 		t.Errorf("an owner's own policy named like a published one took the carried ones: %q", got)
 	}
+}
+
+// Every carried policy loads beside every other: one policy directory holds
+// them all, and a verification refuses a set where two share a name.
+func TestCarriedPoliciesTogether(t *testing.T) {
+	files := publishedPolicies()
+	if len(files) < 2 {
+		t.Skip("this build carries fewer than two published launch policies")
+	}
+	t.Setenv("TRAJRL_DIR", t.TempDir())
+	if err := addPublished(files); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := policies()
+	seen := map[string]string{}
+	for _, f := range got {
+		p, err := attest.LoadPolicy(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if other, dup := seen[p.Name]; dup {
+			t.Errorf("%s and %s are both named %q", filepath.Base(other), filepath.Base(f), p.Name)
+		}
+		seen[p.Name] = f
+	}
+}
+
+// A retracted policy held byte for byte is replaced by the carried version
+// the next time trajrl adopts policies; one the owner edited is left alone.
+func TestRetractedPolicyReplaced(t *testing.T) {
+	for name, bad := range retracted {
+		var carried string
+		for _, f := range publishedPolicies() {
+			if publishedName(f) == name {
+				carried = f
+			}
+		}
+		if carried == "" {
+			continue
+		}
+		want, _ := published.ReadFile(carried)
+		if fmt.Sprintf("%x", sha256.Sum256(want)) == bad {
+			t.Fatalf("%s: the carried version is the retracted one", name)
+		}
+		t.Setenv("TRAJRL_DIR", t.TempDir())
+		dst := filepath.Join(policyDir(), name)
+		old := faultyPolicy(t, want, strings.TrimSuffix(path.Base(carried), ".json"))
+		if fmt.Sprintf("%x", sha256.Sum256(old)) != bad {
+			t.Fatalf("%s: the rebuilt retracted bytes do not have the retracted SHA-256", name)
+		}
+		os.MkdirAll(policyDir(), 0o700)
+		os.WriteFile(dst, old, 0o600)
+		replaceRetracted()
+		if got, _ := os.ReadFile(dst); string(got) != string(want) {
+			t.Errorf("%s was not replaced: %q", name, got)
+		}
+		edited := append(old[:len(old):len(old)], ' ')
+		os.WriteFile(dst, edited, 0o600)
+		replaceRetracted()
+		if got, _ := os.ReadFile(dst); string(got) != string(edited) {
+			t.Errorf("%s, edited by its owner, was replaced", name)
+		}
+	}
+}
+
+// faultyPolicy rebuilds the retracted bytes from the carried policy: the
+// same JSON with its size as "name" after "bind_mrconfigid", as 0.6.3 and
+// 0.6.4 carried it.
+func faultyPolicy(t *testing.T, fixed []byte, size string) []byte {
+	t.Helper()
+	const end = "\"bind_mrconfigid\": true\n}"
+	if !strings.HasSuffix(string(fixed), end) {
+		t.Fatalf("unexpected layout: %q", fixed)
+	}
+	return []byte(strings.TrimSuffix(string(fixed), end) + "\"bind_mrconfigid\": true,\n  \"name\": \"" + size + "\"\n}")
 }

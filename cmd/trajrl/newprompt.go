@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"embed"
 	"errors"
 	"fmt"
@@ -176,6 +177,7 @@ func newPolicies(args []string, ask bool) {
 }
 
 func adoptPolicies(cmd string, asJSON, ask bool) {
+	replaceRetracted()
 	files := publishedPolicies()
 	if have, _ := policies(); len(have) > 0 {
 		var missing []string
@@ -302,6 +304,40 @@ func publishedPolicies() []string {
 		return nil
 	})
 	return files
+}
+
+// retracted are carried policies once released with a fault: by published name, the SHA-256 of the faulty bytes.
+// trajrl 0.6.3 and 0.6.4 carried rev17's hpe-proliant-dl320-gen12 policies named "small", "medium" and "large",
+// the names of rev17's generic ones, and a directory holding both refused every quote ("with several launch policies
+// each needs a name of its own").
+var retracted = map[string]string{
+	"rev17-hpe-proliant-dl320-gen12-small.json":  "5c0538dc3943811d0715e41a9181c8fe0cd37d91ace693cb9d512b37836cde42",
+	"rev17-hpe-proliant-dl320-gen12-medium.json": "fdfcd12885f77c45bb9d71308e3e41857ba5182f55a9c2f85e5ce7c9e0809f30",
+	"rev17-hpe-proliant-dl320-gen12-large.json":  "2b7adb93a9c67c07809697dae26cf74407c92d5a0d89ec5409456129721b915a",
+}
+
+// replaceRetracted puts the carried version in place of a retracted policy the directory holds byte for byte. A
+// file the owner changed is left as it is.
+func replaceRetracted() {
+	for _, f := range publishedPolicies() {
+		name := publishedName(f)
+		bad, ok := retracted[name]
+		if !ok {
+			continue
+		}
+		dst := filepath.Join(policyDir(), name)
+		got, err := os.ReadFile(dst)
+		if err != nil || fmt.Sprintf("%x", sha256.Sum256(got)) != bad {
+			continue
+		}
+		b, err := published.ReadFile(f)
+		if err == nil {
+			err = os.WriteFile(dst, b, 0o600)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "note: the retracted launch policy %s could not be replaced: %v\n", dst, err)
+		}
+	}
 }
 
 // publishedRevision is "rev<N>" of a carried policy's path.
