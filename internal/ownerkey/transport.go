@@ -303,7 +303,7 @@ func RunEntryInput(entry *ssh.Client, args []string, input []byte) (string, erro
 	}
 	if err := sess.Run(strings.Join(args, " ")); err != nil {
 		if msg := errb.String(); msg != "" {
-			return outb.String(), fmt.Errorf("%s: %s", args[0], msg)
+			return outb.String(), fmt.Errorf("%s: %s", args[0], strings.TrimPrefix(msg, args[0]+": "))
 		}
 		return outb.String(), fmt.Errorf("%s: %w", args[0], err)
 	}

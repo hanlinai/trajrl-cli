@@ -43,6 +43,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -119,9 +120,21 @@ func die(err error) {
 	if ownerkey.Tool == "sbxkey" {
 		code = clierr.Failed
 	}
-	clierr.Write(os.Stderr, ownerkey.Tool, asJSON, code, err.Error())
+	next := ""
+	var n *nextErr
+	if errors.As(err, &n) {
+		next = n.next
+	}
+	clierr.WriteNext(os.Stderr, ownerkey.Tool, asJSON, code, err.Error(), next)
 	os.Exit(code)
 }
+
+type nextErr struct {
+	error
+	next string
+}
+
+var sandboxLimitRe = regexp.MustCompile(`sandbox limit reached: (\d+) of (\d+)\s*$`)
 
 // usageExit ends the command on a wrong command line: text, the usage, on
 // stderr, or with --json {"error": "usage: ...", "code": 2}.
@@ -843,19 +856,23 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 		}
 		authorized = string(ssh.MarshalAuthorizedKey(k))
 	}
-	if isNew || o.firstBoot {
-		fmt.Fprintf(os.Stderr, "root's authorized_keys in %s at its first boot:\n%s", name, ownerkey.Printable(authorized))
-		if o.image != "" {
-			fmt.Fprintf(os.Stderr, "its image, pulled and checked by its TD at the first boot: %s\n", o.image)
-		}
-	}
 	if isNew {
 		out, err := ownerkey.RunEntry(entry, append([]string{"new", name}, entryArgs...))
 		if out != "" {
 			fmt.Fprintln(os.Stderr, out) // filtered: no escape sequences
 		}
+		if m := sandboxLimitRe.FindStringSubmatch(fmt.Sprint(err)); m != nil {
+			rm := ownerkey.Command("rm NAME")
+			return &nextErr{fmt.Errorf("sandbox limit reached: %s of %s, stopped ones included: remove one (%s)", m[1], m[2], rm), rm}
+		}
 		if err != nil {
 			return err
+		}
+	}
+	if isNew || o.firstBoot {
+		fmt.Fprintf(os.Stderr, "root's authorized_keys in %s at its first boot:\n%s", name, ownerkey.Printable(authorized))
+		if o.image != "" {
+			fmt.Fprintf(os.Stderr, "its image, pulled and checked by its TD at the first boot: %s\n", o.image)
 		}
 	}
 	// A recovered copy's notice is read and confirmed first (recovered.go).

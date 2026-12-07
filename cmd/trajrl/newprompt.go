@@ -58,6 +58,14 @@ func newFirst(args []string) []string {
 	if err != nil {
 		os.Exit(failNext(clierr.Usage, "", "new's flags cannot be read as the platform would read them: %v", err))
 	}
+	if len(line.Entry("setup-script")) > 0 {
+		name := line.Name
+		if name == "" {
+			name = "NAME"
+		}
+		fix := prog + " new -setup-script FILE " + name
+		os.Exit(failNext(clierr.Usage, fix, "--setup-script among the platform's flags (after NAME) gets no script from %s and runs nothing: give it to %s, before NAME: %s", prog, prog, fix))
+	}
 	// -y, --yes and --gpu are taken out wherever they are: refused where
 	// Go's flag package would read one as the value of the flag before it.
 	g, err := keycmd.ParseNew(given, "y", "gpu")

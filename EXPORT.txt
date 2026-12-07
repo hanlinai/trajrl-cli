@@ -1,4 +1,4 @@
-Exported by release/export-owner-tools.sh from hanlinai/trajrl-api, commit 636b9d369e6fbf165a3b1fbfb247b0785bc6fdbe.
+Exported by release/export-owner-tools.sh from hanlinai/trajrl-api, commit f87e7f4cc245e1cedd5d487b991e25b80684cb31.
 Module path: github.com/hanlinai/trajrl-cli (was tdxsandbox; import paths are the only change to the copied files).
 
 Test files not exported (they import packages of the service, not of the tools, or a test helper that does):
@@ -25,8 +25,8 @@ Test files not exported (they import packages of the service, not of the tools, 
   internal/ownerkey/evidence_rehearsal_test.go
 
 Test data copied from elsewhere in the repository, at the same relative path:
-  docs/evidence/alibaba-ebmg8i/launch-policy-with-tcb-exception.json
   docs/evidence/alibaba-ebmg8i/launch-policy.json
+  docs/evidence/alibaba-ebmg8i/launch-policy-with-tcb-exception.json
   examples/prompt-setup.sh
 
 Files of the validation-only TCB exception (build tag tcbexception) not exported: no released tool has it:
