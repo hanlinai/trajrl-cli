@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -89,5 +90,61 @@ func TestCarriedPolicies(t *testing.T) {
 		if !strings.Contains("\n"+string(sums), "\n"+want+"\n") {
 			t.Errorf("%s: SHA256SUMS has no line %q", f, want)
 		}
+	}
+}
+
+// A policy directory that holds, byte for byte, one of TrajRL's published
+// policies of an image revision and size takes the carried policy of the same
+// revision and size for another machine model without asking, also without a
+// terminal or with --json: a sandbox placed on that hardware must not fail to
+// unlock. Sizes the owner does not hold (removed, say) are not added; nor is
+// anything for an edited copy under the published name, or for an owner's own
+// file named like a published one.
+func TestAdoptSameRevisionPolicies(t *testing.T) {
+	byKey := map[string][]string{} // rev/size -> carried files, one per model
+	for _, f := range publishedPolicies() {
+		k := strings.SplitN(strings.TrimPrefix(f, "policies/"), "/", 2)[0] + "/" + path.Base(f)
+		byKey[k] = append(byKey[k], f)
+	}
+	var pair []string
+	for _, fs := range byKey {
+		if len(fs) > 1 {
+			pair = fs
+			break
+		}
+	}
+	if pair == nil {
+		t.Skip("this build carries no revision and size for more than one machine model")
+	}
+	held, other := pair[0], pair[1]
+	name := func(f string) string { return filepath.Join(policyDir(), publishedName(f)) }
+
+	t.Setenv("TRAJRL_DIR", t.TempDir())
+	if err := addPublished([]string{held}); err != nil {
+		t.Fatal(err)
+	}
+	adoptPolicies("unlock", true, false)
+	got, _ := policies()
+	if !slices.Contains(got, name(other)) {
+		t.Errorf("%s was not added beside %s: %q", other, held, got)
+	}
+	for _, f := range publishedPolicies() {
+		if path.Base(f) != path.Base(held) && slices.Contains(got, name(f)) {
+			t.Errorf("%s, a size not held, was added: %q", f, got)
+		}
+	}
+
+	t.Setenv("TRAJRL_DIR", t.TempDir())
+	testPolicy(t, name(held), "1") // an edited copy under the published name
+	adoptPolicies("unlock", true, false)
+	if got, _ := policies(); len(got) != 1 {
+		t.Errorf("an edited copy named %s took the carried ones: %q", publishedName(held), got)
+	}
+
+	t.Setenv("TRAJRL_DIR", t.TempDir())
+	testPolicy(t, filepath.Join(policyDir(), strings.SplitN(publishedName(held), "-", 2)[0]+"-mine-"+path.Base(held)), "1")
+	adoptPolicies("unlock", true, false)
+	if got, _ := policies(); len(got) != 1 {
+		t.Errorf("an owner's own policy named like a published one took the carried ones: %q", got)
 	}
 }

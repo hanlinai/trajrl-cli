@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"embed"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -162,8 +164,10 @@ against, and refuses.
 // carries, which it then offers (taken without asking without a terminal,
 // with --json or with -y/--yes). Without any, new could only fail after
 // the questions, so it stops here and says why (#259). With policies in the
-// directory, the carried ones missing from it by name are added only after
-// a yes in a terminal; otherwise a note says so and nothing is added.
+// directory, carried ones of an image revision and size it already holds a
+// published policy of (another machine model) are added without asking; the other
+// missing ones only after a yes in a terminal, otherwise a note says so and
+// nothing is added.
 func newPolicies(args []string, ask bool) {
 	if helpAsked(args) || len(newLine(args).Own("policy")) > 0 {
 		return
@@ -178,6 +182,27 @@ func adoptPolicies(cmd string, asJSON, ask bool) {
 		for _, f := range files {
 			if !slices.Contains(have, filepath.Join(policyDir(), publishedName(f))) {
 				missing = append(missing, f)
+			}
+		}
+		// The same image revision and size on another machine model, when the
+		// directory holds that revision's published policy of that size byte
+		// for byte, is the same image on other hardware: taken without
+		// asking, so that a sandbox the platform places on that hardware
+		// unlocks. A size or a revision the owner does not hold is still
+		// asked, so a "policy rm" stays removed.
+		var sameSize []string
+		missing = slices.DeleteFunc(missing, func(f string) bool {
+			if heldSize(files, f) {
+				sameSize = append(sameSize, f)
+				return true
+			}
+			return false
+		})
+		if len(sameSize) > 0 {
+			if err := addPublished(sameSize); err != nil {
+				fmt.Fprintf(os.Stderr, "note: the published launch policies for other hardware could not all be added: %v\n", err)
+			} else if !asJSON {
+				fmt.Fprintf(os.Stderr, "note: added %d published launch policies for other hardware of an image revision and size you already accept\n", len(sameSize))
 			}
 		}
 		switch {
@@ -277,6 +302,31 @@ func publishedPolicies() []string {
 		return nil
 	})
 	return files
+}
+
+// publishedRevision is "rev<N>" of a carried policy's path.
+func publishedRevision(f string) string {
+	return strings.SplitN(strings.TrimPrefix(f, "policies/"), "/", 2)[0]
+}
+
+// heldSize says whether the policy directory holds, under its published
+// name and byte for byte, a carried policy of f's image revision and size
+// for another machine model.
+func heldSize(carried []string, f string) bool {
+	rev, size := publishedRevision(f), path.Base(f)
+	for _, c := range carried {
+		if c == f || publishedRevision(c) != rev || path.Base(c) != size {
+			continue
+		}
+		want, err := published.ReadFile(c)
+		if err != nil {
+			continue
+		}
+		if got, err := os.ReadFile(filepath.Join(policyDir(), publishedName(c))); err == nil && bytes.Equal(got, want) {
+			return true
+		}
+	}
+	return false
 }
 
 func publishedName(f string) string {
