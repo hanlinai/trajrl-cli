@@ -148,6 +148,9 @@ func writeSSHMirror(o *opts, st *ownerkey.State, domain string) {
 // owner's ssh finds the key in the mirror, otherwise with sbxkey's own
 // known_hosts named.
 func sshHint(o *opts, name string) string {
+	if o.pin.mirrored && o.pin.domain != "" && options.NoSSHConfig {
+		return fmt.Sprintf("  It is in %s too. Log in (%s ssh checks this key and refuses any other machine):\n    %s ssh %s\n", o.pin.mirror, ownerkey.Tool, ownerkey.Tool, name)
+	}
 	if o.pin.mirrored && o.pin.domain != "" {
 		settings := "\"trajrl setup\""
 		if ownerkey.Tool != "sbxkey" {

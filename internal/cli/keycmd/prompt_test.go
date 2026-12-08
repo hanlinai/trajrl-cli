@@ -150,11 +150,11 @@ func TestPromptLimits(t *testing.T) {
 	}
 	// With -env, the prelude counts too: setupWithEnv over the prompt script.
 	s := goScript(t, promptOpts{text: edge, textSet: true}, promptTestKey)
-	if _, err := setupWithEnv([]string{"PAD=" + strings.Repeat("p", proto.MaxSetupScript-len(s))}, s, proto.MaxSetupScript); err == nil {
+	if _, err := setupWithEnv("", []string{"PAD=" + strings.Repeat("p", proto.MaxSetupScript-len(s))}, s, proto.MaxSetupScript); err == nil {
 		t.Error("prompt script and -env over the limit accepted")
 	}
 	small := goScript(t, promptOpts{text: "say hello", textSet: true}, promptTestKey)
-	if all, err := setupWithEnv([]string{"FOO=bar"}, small, proto.MaxSetupScript); err != nil || !strings.HasSuffix(all, envEndMarker+"\n"+small) {
+	if all, err := setupWithEnv("", []string{"FOO=bar"}, small, proto.MaxSetupScript); err != nil || !strings.HasSuffix(all, envEndMarker+"\n"+small) {
 		t.Errorf("prompt script and -env: %v", err)
 	}
 }

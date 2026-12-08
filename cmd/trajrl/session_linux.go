@@ -14,17 +14,25 @@ func sessionKey() (string, string) {
 	if err != nil || sid <= 0 {
 		return "", ""
 	}
-	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
-	if err != nil {
+	stamp := processStamp(sid)
+	if stamp == "" {
 		return "", ""
 	}
-	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", sid))
+	return strconv.Itoa(sid), stamp
+}
+
+func processStamp(pid int) string {
+	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	if err != nil {
-		return "", ""
+		return ""
+	}
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return ""
 	}
 	f := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
 	if len(f) < 20 {
-		return "", ""
+		return ""
 	}
-	return strconv.Itoa(sid), strings.TrimSpace(string(boot)) + " " + f[19]
+	return strings.TrimSpace(string(boot)) + " " + f[19]
 }

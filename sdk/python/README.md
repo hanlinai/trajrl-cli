@@ -82,8 +82,7 @@ The API:
 | `sb.exec_stream(argv, ...)` | the same | `ExecEvent`s: `("stdout"\|"stderr", bytes)`, `("error", str)`, then `("exit", int)` |
 | `sb.upload(local, remote)`, `sb.download(remote, local)` | `cp ... --json` | bytes copied |
 
-Right after `create`, `start` or `unlock`, `state` is often still `starting`: `sb.wait()` waits
-until it runs. `exec` and `cp` reach the sandbox with the host key `trajrl` pinned for it on this
+`create`, `start` and `unlock` return once the sandbox runs and takes SSH logins. `exec` and `cp` reach the sandbox with the host key `trajrl` pinned for it on this
 machine (by the unlock, or `trajrl verify`); without one they fail with `CommandFailed`.
 
 `exec`'s `timeout` is the command's own limit in seconds (trajrl's default 60, at most 300); its

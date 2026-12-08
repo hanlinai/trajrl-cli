@@ -16,7 +16,7 @@ var ownGroups = []struct {
 	Names []string
 }{
 	{"Start here", []string{"onboard", "auth", "setup", "doctor", "status", "dashboard"}},
-	{"Sandboxes, checked on this machine", []string{"new", "start", "unlock", "verify", "ssh", "proxy", "exec", "cp", "rename", "known-hosts"}},
+	{"Sandboxes, checked on this machine", []string{"new", "start", "restart", "unlock", "verify", "ssh", "proxy", "exec", "cp", "rename", "known-hosts"}},
 	{"Your keys and the images you accept", []string{"key", "keys", "recovery-key", "policy"}},
 	{"Sharing and backups", []string{"share", "backup"}},
 	{"More", []string{"tui", "skills", "version", "update", "help", "entry", "sbxkey", "sbxverify", "sbxapi"}},

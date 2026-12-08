@@ -464,6 +464,9 @@ func givenFlag(args []string, name string) bool {
 // flagValue is the value of -name VALUE or -name=VALUE among args.
 func flagValue(args []string, name string) string {
 	for i, a := range args[1:] {
+		if a == "--" {
+			break
+		}
 		f, v, has := strings.Cut(a, "=")
 		if f != "-"+name && f != "--"+name {
 			continue
@@ -476,6 +479,18 @@ func flagValue(args []string, name string) string {
 		}
 	}
 	return ""
+}
+
+func keyFileMissing(args []string) bool {
+	for i, a := range args {
+		if a == "--" {
+			return false
+		}
+		if (a == "-i" || a == "--i") && (i+1 == len(args) || args[i+1] == "--") {
+			return true
+		}
+	}
+	return false
 }
 
 func helpAsked(args []string) bool {

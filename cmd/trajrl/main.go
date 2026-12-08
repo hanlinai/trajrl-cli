@@ -30,7 +30,7 @@ import (
 )
 
 // version is trajrl's version, set here in the source (no -X at build).
-const version = "0.6.5"
+const version = "0.6.6"
 
 const prog = "trajrl"
 
@@ -48,14 +48,15 @@ var handlers = map[string]func(args []string) int{
 	"recovery-key": keysCmd,
 	"new":          bootCmd,
 	"start":        bootCmd,
+	"restart":      bootCmd,
 	"unlock":       bootCmd,
 	"known-hosts":  knownHostsCmd,
 	"rename":       renameCmd,
 	"verify":       verifyCmd,
 	"ssh":          sshCmd,
 	"proxy":        proxyCmd,
-	"exec":         apiCmd,
-	"cp":           apiCmd,
+	"exec":         execCmd,
+	"cp":           cpCmd,
 	"policy":       policyCmd,
 	"share":        shareCmd,
 	"backup":       backupCmd,
@@ -110,10 +111,19 @@ func run(args []string) int {
 		if severalCommands(args) {
 			return fail(clierr.Usage, "this looks like several commands on one line (%q); run them one per line, e.g. %s ls, then %s whoami", joinArgs(args), prog, prog)
 		}
+		if args[0] == "rm" {
+			return rmCmd(args)
+		}
 		return forwardCmd(args)
 	}
 	if args[0] != "sbxkey" && args[0] != "sbxverify" && args[0] != "sbxapi" {
 		ownerkey.Tool = prog
+	}
+	switch args[0] {
+	case "exec", "cp", "new", "start", "restart", "unlock", "verify", "keys", "recovery-key":
+		if keyFileMissing(args) {
+			return fail(clierr.Usage, "-i needs your SSH private key file: -i KEYFILE")
+		}
 	}
 	return h(args)
 }
@@ -200,9 +210,13 @@ func keyCmd(args []string) int {
 	return 0
 }
 
-// bootCmd is new, start, unlock and known-hosts: sbxkey's; start and
-// unlock take their flags after NAME too.
+// bootCmd is new, start, restart, unlock and known-hosts: sbxkey's; start,
+// restart and unlock take their flags after NAME too.
 func bootCmd(args []string) int {
+	restart := args[0] == "restart"
+	if restart {
+		args = append([]string{"start"}, args[1:]...)
+	}
 	c := loadConfigOrEmpty()
 	if args[0] != "known-hosts" && !givenFlag(args, "h") && !givenFlag(args, "help") && (len(args) > 1 || args[0] == "new") {
 		if err := needAccessKey(c, args); err != nil {
@@ -219,6 +233,10 @@ func bootCmd(args []string) int {
 	// --json, before NAME or after it (new: among the platform's flags,
 	// taken off them there), is trajrl's: one object on stdout.
 	o.JSON = args[0] != "known-hosts" && clierr.WantsJSON(args[1:])
+	o.Restart = restart
+	if chs := checkSSHConfig(c); len(chs) > 0 && chs[0].Status != "ok" {
+		o.NoSSHConfig = true
+	}
 	if args[0] == "start" || args[0] == "unlock" {
 		o.Ready = bootReady(args[0], interactive() && !o.JSON)
 	}
@@ -228,14 +246,6 @@ func bootCmd(args []string) int {
 			setCurrent(name)
 		}
 	}
-	return 0
-}
-
-// apiCmd is exec and cp: sbxapi's, with the owner's record as a second
-// source of the pinned key (exec.go).
-func apiCmd(args []string) int {
-	c := loadConfigOrEmpty()
-	apicmd.MainWith(args, apicmd.Options{Prog: prog, Fallback: apiFallback(c), Explain: waitsForKey(c), Current: currentOrExit})
 	return 0
 }
 

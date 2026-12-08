@@ -1,0 +1,434 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/hanlinai/trajrl-cli/internal/cli/clierr"
+	"github.com/hanlinai/trajrl-cli/internal/ownerkey"
+	"github.com/hanlinai/trajrl-cli/internal/sbxapi"
+)
+
+const execGrace = 30 * time.Second
+
+const (
+	execUsage = "usage: " + prog + " exec [-cwd DIR] [-env K=V]... [-timeout S] [-stdin] [--json] [NAME] -- COMMAND [ARG...]"
+	cpUsage   = "usage: " + prog + " cp [-mode OCTAL] [--json] LOCAL [NAME]:/PATH | [NAME]:/PATH LOCAL"
+)
+
+type envList []string
+
+func (e *envList) String() string { return "" }
+
+func (e *envList) Set(v string) error {
+	k, _, ok := strings.Cut(v, "=")
+	if !ok || k == "" || strings.ContainsRune(v, 0) {
+		return errors.New("give NAME=VALUE")
+	}
+	*e = append(*e, v)
+	return nil
+}
+
+func shq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+func cmdFlags(name string) *flag.FlagSet {
+	fs := flag.NewFlagSet(prog+" "+name, flag.ContinueOnError)
+	if jsonMode {
+		fs.SetOutput(io.Discard)
+	}
+	fs.String("i", "", "your SSH private key (remembered; default: the one trajrl setup saved)")
+	return fs
+}
+
+func parseAround(fs *flag.FlagSet, args []string) (pos, tail []string, err error) {
+	for {
+		if len(args) > 0 && args[0] == "--" {
+			return pos, args[1:], nil
+		}
+		if err := fs.Parse(args); err != nil {
+			return nil, nil, err
+		}
+		if n := len(args) - len(fs.Args()); n > 0 && args[n-1] == "--" {
+			return pos, fs.Args(), nil
+		}
+		args = fs.Args()
+		if len(args) == 0 {
+			return pos, nil, nil
+		}
+		pos = append(pos, args[0])
+		args = args[1:]
+	}
+}
+
+func flagError(err error) int {
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	if jsonMode {
+		return fail(clierr.Usage, "%v", err)
+	}
+	return clierr.Usage
+}
+
+func failErr(def int, err error) int {
+	return fail(clierr.Code(err, def), "%v", err)
+}
+
+func sandboxConfig(name string, args []string) (*config, int) {
+	if !ownerkey.ValidName(name) {
+		return nil, fail(clierr.Usage, "%q is not a sandbox name", name)
+	}
+	c, err := loadConfig()
+	if err != nil {
+		return nil, fail(clierr.Transport, "%v", err)
+	}
+	if err := needAccessKey(c, args); err != nil {
+		return nil, fail(clierr.Transport, "%v", err)
+	}
+	return c, 0
+}
+
+func nextStep(c *config, name string, cause error) error {
+	out, said, err := entryOutputWithin(c, 15*time.Second, "show", name, "--json")
+	if err != nil {
+		if err != errNoAnswer && strings.Contains(strings.ToLower(said), "not found") {
+			return fmt.Errorf("sandbox %q: not found in your account: %s ls lists yours", name, prog)
+		}
+		return cause
+	}
+	var v struct {
+		State string `json:"state"`
+	}
+	json.Unmarshal(out, &v)
+	switch {
+	case v.State == stateWaitingForKey:
+		return clierr.With(clierr.NeedsOwner, fmt.Errorf("%s waits for its owner's key: run %s unlock %s", name, prog, name))
+	case v.State == "starting":
+		return fmt.Errorf("%s is starting: run %s wait %s, then again", name, prog, name)
+	case v.State != "" && v.State != "running":
+		return fmt.Errorf("%s is %s: run %s start %s", name, v.State, prog, name)
+	}
+	if st, err := ownerState(); err == nil {
+		if r := st.ByName(name); r != nil && r.SSHHostKey != "" && r.Policy == "" {
+			return noQuote(name)
+		}
+	}
+	return cause
+}
+
+func inSandbox(ctx context.Context, c *config, name, script string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	log, err := os.CreateTemp("", "trajrl-ssh-")
+	if err != nil {
+		return 0, err
+	}
+	log.Close()
+	defer os.Remove(log.Name())
+	code, err := sandboxSSHContext(ctx, c, name, []string{"-E", log.Name(), "-T"}, []string{script}, stdin, stdout, stderr)
+	if err != nil {
+		if c.Domain == "" {
+			return 0, err
+		}
+		return 0, nextStep(c, name, err)
+	}
+	if ctx.Err() != nil {
+		return 0, clierr.With(clierr.Transport, ctx.Err())
+	}
+	if code == 255 {
+		if b, _ := os.ReadFile(log.Name()); len(bytes.TrimSpace(b)) > 0 {
+			err := nextStep(c, name, fmt.Errorf("ssh to %s%s", name, said(string(b))))
+			return 0, clierr.With(clierr.Code(err, clierr.Transport), err)
+		}
+	}
+	return code, nil
+}
+
+type jsonLines struct {
+	mu  sync.Mutex
+	enc *json.Encoder
+}
+
+func (j *jsonLines) put(l sbxapi.Line) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.enc.Encode(l)
+}
+
+type lineWriter struct {
+	j      *jsonLines
+	stderr bool
+}
+
+func (w lineWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	l := sbxapi.Line{Stdout: append([]byte(nil), p...)}
+	if w.stderr {
+		l = sbxapi.Line{Stderr: l.Stdout}
+	}
+	w.j.put(l)
+	return len(p), nil
+}
+
+func execCmd(args []string) int {
+	fs := cmdFlags("exec")
+	var env envList
+	fs.Var(&env, "env", "an environment variable NAME=VALUE (repeat)")
+	fs.Var(&env, "e", "the same as -env")
+	cwd := fs.String("cwd", "", "working directory (default /root)")
+	timeout := fs.Int("timeout", 60, fmt.Sprintf("seconds the command may run, at most %d; then it and its children are killed (exit 137)", sbxapi.MaxTimeout))
+	stdin := fs.Bool("stdin", false, "send this program's standard input to the command (default: none)")
+	fs.Bool("json", false, `print the command's output as NDJSON on stdout: {"stdout": BASE64}, {"stderr": BASE64}, {"error": TEXT} if it ran out of time, last {"exit_code": N}`)
+	pos, argv, err := parseAround(fs, args[1:])
+	if err != nil {
+		return flagError(err)
+	}
+	if len(pos) == 0 && len(argv) > 0 {
+		pos = []string{currentOrExit()}
+	}
+	if len(pos) != 1 || len(argv) == 0 {
+		return fail(clierr.Usage, "%s", execUsage)
+	}
+	if *timeout == 0 {
+		*timeout = 60
+	}
+	if *timeout < 0 || *timeout > sbxapi.MaxTimeout {
+		return fail(clierr.Usage, "-timeout must be between 1 and %d", sbxapi.MaxTimeout)
+	}
+	name := pos[0]
+	c, code := sandboxConfig(name, args)
+	if c == nil {
+		return code
+	}
+	var b strings.Builder
+	if *cwd != "" {
+		b.WriteString("cd -- " + shq(*cwd) + " || exit 1; ")
+	}
+	b.WriteString(`exec 3>&2 4<&0 2>/dev/null; d=$(mktemp -d) && mkfifo "$d/o" "$d/e" || exit 1; cat "$d/o" 3>&- 4<&- & o=$!; cat "$d/e" >&3 3>&- 4<&- & e=$!; env --`)
+	for _, kv := range env {
+		b.WriteString(" " + shq(kv))
+	}
+	b.WriteString(` "$(command -v setsid)" --`)
+	for _, a := range argv {
+		b.WriteString(" " + shq(a))
+	}
+	after := func(secs int, then string) string {
+		return fmt.Sprintf(`(trap 'kill $s; exit' TERM; sleep %d & s=$!; wait $s; %s) >/dev/null 2>&1 </dev/null 3>&- &`, secs, then)
+	}
+	fmt.Fprintf(&b, ` <&4 >"$d/o" 2>"$d/e" 3>&- 4<&- & p=$!; exec 4<&-; %s w=$!; wait $p; c=$?; kill $w; %s k=$!; wait $o $e; kill $k; rm -rf "$d"; exit $c`,
+		after(*timeout, "kill -KILL -$p"), after(2, `for f in /proc/[0-9]*/fd/*; do case $f in /proc/$o/*|/proc/$e/*) continue;; esac; if [ "$f" -ef "$d/o" ] || [ "$f" -ef "$d/e" ]; then kill $o $e; break; fi; done`))
+	var in io.Reader
+	if *stdin {
+		in = os.Stdin
+	}
+	var stdout, stderr io.Writer = os.Stdout, os.Stderr
+	var lines *jsonLines
+	if jsonMode {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetEscapeHTML(false)
+		lines = &jsonLines{enc: enc}
+		stdout, stderr = lineWriter{lines, false}, lineWriter{lines, true}
+	}
+	limit := time.Duration(*timeout) * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), limit+execGrace)
+	defer cancel()
+	t0 := time.Now()
+	code, err = inSandbox(ctx, c, name, b.String(), in, stdout, stderr)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = clierr.With(clierr.Transport, fmt.Errorf("%s gave no exit code within %s of the command's time limit", name, execGrace))
+		}
+		return failErr(clierr.Failed, err)
+	}
+	var timedOut string
+	if code == 137 && time.Since(t0) >= limit {
+		timedOut = fmt.Sprintf("timed out after %s; the process group was killed", limit)
+	}
+	if lines != nil {
+		if timedOut != "" {
+			lines.put(sbxapi.Line{Error: timedOut})
+		}
+		lines.put(sbxapi.Line{ExitCode: &code})
+	} else if timedOut != "" {
+		fmt.Fprintf(os.Stderr, "%s: %s\n", prog, timedOut)
+	}
+	return code
+}
+
+type counter struct {
+	n int64
+}
+
+func (c *counter) Write(p []byte) (int, error) {
+	c.n += int64(len(p))
+	return len(p), nil
+}
+
+type cpResult struct {
+	Direction string `json:"direction"`
+	Path      string `json:"path"`
+	Bytes     int64  `json:"bytes"`
+}
+
+func cpRemote(s string) (string, string, bool) {
+	n, p, ok := strings.Cut(s, ":")
+	if !ok || !strings.HasPrefix(p, "/") {
+		return "", "", false
+	}
+	if n == "" {
+		n = currentOrExit()
+	}
+	return n, path.Clean(p), true
+}
+
+func cpFailed(name, p string, code int, errb *bytes.Buffer) int {
+	msg := said(errb.String())
+	if msg == "" {
+		msg = fmt.Sprintf(": exit status %d", code)
+	}
+	return fail(clierr.Failed, "%s:%s%s", name, p, msg)
+}
+
+func cpCmd(args []string) int {
+	fs := cmdFlags("cp")
+	mode := fs.String("mode", "", "the file's mode in the sandbox, octal (default: the local file's)")
+	fs.Bool("json", false, `print {"direction": "in"|"out", "path": PATH, "bytes": N} on stdout`)
+	pos, _, err := parseAround(fs, args[1:])
+	if err != nil {
+		return flagError(err)
+	}
+	if len(pos) != 2 {
+		return fail(clierr.Usage, "%s", cpUsage)
+	}
+	if jsonMode && pos[1] == "-" {
+		return fail(clierr.Usage, "usage: %s cp --json NAME:/PATH LOCAL: with --json, stdout is the result, not the file", prog)
+	}
+	if name, p, ok := cpRemote(pos[1]); ok {
+		if strings.HasSuffix(pos[1], "/") {
+			p = strings.TrimSuffix(p, "/") + "/"
+		}
+		return cpIn(args, pos[0], name, p, *mode)
+	}
+	if name, p, ok := cpRemote(pos[0]); ok {
+		return cpOut(args, name, p, pos[1])
+	}
+	return fail(clierr.Usage, "one of the two must be NAME:/PATH")
+}
+
+func printCp(r cpResult) int {
+	if jsonMode {
+		return printJSON(r)
+	}
+	return 0
+}
+
+func cpIn(args []string, local, name, p, mode string) int {
+	if st, err := os.Stat(local); err == nil && !st.Mode().IsRegular() {
+		what := "not a regular file"
+		if st.IsDir() {
+			what = "a directory"
+		}
+		return fail(clierr.Failed, "%s is %s: cp copies one file", local, what)
+	}
+	f, err := os.Open(local)
+	if err != nil {
+		return fail(clierr.Failed, "%v", err)
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return fail(clierr.Failed, "%v", err)
+	}
+	m := uint64(st.Mode().Perm())
+	if mode != "" {
+		if m, err = strconv.ParseUint(mode, 8, 32); err != nil || m > 0o7777 {
+			return fail(clierr.Usage, "-mode %q is not an octal file mode", mode)
+		}
+	}
+	c, code := sandboxConfig(name, args)
+	if c == nil {
+		return code
+	}
+	isDir := fmt.Sprintf("is a directory: give the file's path in it, as %s:%s", name, path.Join(p, filepath.Base(local)))
+	script := fmt.Sprintf(`set -e; p=%s; if [ -d "$p" ]; then printf '%%s\n' %s >&2; exit 1; fi; d=${p%%/*}; if [ ! -d "${d:-/}" ]; then printf '%%s\n' "the directory ${d:-/} does not exist" >&2; exit 1; fi; t=$(mktemp -- "$d/.${p##*/}.trajrl-XXXXXX"); trap 'rm -f -- "$t"' EXIT; cat > "$t"; n=$(($(wc -c < "$t"))); if [ "$n" -ne %d ]; then rm -f -- "$t"; printf '%%s\n' "received $n bytes, not the file's %d: nothing was replaced" >&2; exit 1; fi; chmod %04o -- "$t"; sync -- "$t"; sha256sum < "$t"; mv -f -- "$t" "$p"; trap - EXIT`, shq(p), shq(isDir), st.Size(), st.Size(), m)
+	h, n := sha256.New(), &counter{}
+	var out, errb bytes.Buffer
+	t0 := time.Now()
+	code, err = inSandbox(context.Background(), c, name, script, io.TeeReader(f, io.MultiWriter(h, n)), &out, &errb)
+	if err != nil {
+		return failErr(clierr.Failed, err)
+	}
+	if code != 0 {
+		return cpFailed(name, p, code, &errb)
+	}
+	sum := hex.EncodeToString(h.Sum(nil))
+	if got, _, _ := strings.Cut(strings.TrimSpace(out.String()), " "); got != sum {
+		return fail(clierr.Failed, "%s:%s: the sandbox read sha256 %q, %s sent %s", name, p, got, local, sum)
+	}
+	fmt.Fprintf(os.Stderr, "%s -> %s:%s, %d bytes in %s, sha256 %s\n", local, name, p, n.n, time.Since(t0).Round(time.Millisecond), sum)
+	return printCp(cpResult{Direction: "in", Path: p, Bytes: n.n})
+}
+
+func cpOut(args []string, name, p, local string) int {
+	if st, err := os.Stat(local); local != "-" && err == nil && st.IsDir() {
+		return fail(clierr.Failed, "%s is a directory: give the file's path in it, as %s", local, filepath.Join(local, path.Base(p)))
+	}
+	c, code := sandboxConfig(name, args)
+	if c == nil {
+		return code
+	}
+	var w io.Writer = os.Stdout
+	var tmp *os.File
+	if local != "-" {
+		var err error
+		if tmp, err = os.CreateTemp(dirOf(local), ".trajrl-cp-*"); err != nil {
+			return fail(clierr.Failed, "%v", err)
+		}
+		defer os.Remove(tmp.Name())
+		defer tmp.Close()
+		w = tmp
+	}
+	n := &counter{}
+	var errb bytes.Buffer
+	code, err := inSandbox(context.Background(), c, name, "cat -- "+shq(p), nil, io.MultiWriter(w, n), &errb)
+	if err != nil {
+		return failErr(clierr.Failed, err)
+	}
+	if code != 0 {
+		return cpFailed(name, p, code, &errb)
+	}
+	if tmp != nil {
+		if err := tmp.Close(); err != nil {
+			return fail(clierr.Failed, "%v", err)
+		}
+		if err := os.Rename(tmp.Name(), local); err != nil {
+			return fail(clierr.Failed, "%v", err)
+		}
+		fmt.Fprintf(os.Stderr, "%s:%s -> %s, %d bytes\n", name, p, local, n.n)
+	}
+	return printCp(cpResult{Direction: "out", Path: p, Bytes: n.n})
+}
+
+func dirOf(p string) string {
+	if i := strings.LastIndexAny(p, `/\`); i >= 0 {
+		if i == 0 {
+			return p[:1]
+		}
+		return p[:i]
+	}
+	return "."
+}

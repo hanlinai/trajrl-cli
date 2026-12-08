@@ -341,7 +341,7 @@ func MainWith(args []string, opt Options) {
 	if *ownerDir != "" {
 		m, err := ownerkey.OpenKeyFile(*ownerDir, *passFile)
 		if auto && errors.Is(err, ownerkey.ErrNeedsPassphrase) {
-			err = fmt.Errorf("%s was unlocked with your key, so its RTMR3 is checked against the value your key gives it, and that needs your key file's passphrase: run this on a terminal, or give -passphrase-file FILE or %s: %w", t.Name, ownerkey.PassphraseFileEnv, err)
+			err = clierr.With(clierr.NeedsOwner, fmt.Errorf("%s was unlocked with your key, so its RTMR3 is checked against the value your key gives it, and that needs your key file's passphrase: run this on a terminal, or give -passphrase-file FILE or %s", t.Name, ownerkey.PassphraseFileEnv))
 		}
 		if err != nil {
 			die(err)

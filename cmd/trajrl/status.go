@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hanlinai/trajrl-cli/internal/cli/keycmd"
+	"github.com/hanlinai/trajrl-cli/internal/ownerkey"
 	"github.com/hanlinai/trajrl-cli/internal/sbxapi"
 	"github.com/hanlinai/trajrl-cli/internal/tui"
 )
@@ -180,11 +181,19 @@ func loadStatus() (tui.Status, error) {
 		case s.WaitingForKey:
 			s.Next = tui.JoinLine([]string{prog, "unlock", s.Name})
 		case s.State == "running" && !s.VerifiedHostKey:
-			s.Next = tui.JoinLine([]string{prog, "verify", s.Name})
+			s.Next = verifyLine(s.Name)
 		}
 		st.Sandboxes = append(st.Sandboxes, s)
 	}
 	return withSetup(st), nil
+}
+
+func verifyLine(name string) string {
+	verify := []string{prog, "verify", name}
+	if _, err := os.Stat(ownerkey.KeyFileIn(keycmd.DefaultDir())); err == nil {
+		verify = append(verify, "-owner")
+	}
+	return tui.JoinLine(verify)
 }
 
 func withSetup(st tui.Status) tui.Status {
@@ -196,9 +205,6 @@ func withSetup(st tui.Status) tui.Status {
 		entry = chs[0]
 	}
 	pol := checkPolicies()
-	if pol.Status == "warn" && len(publishedPolicies()) > 0 {
-		pol.Fix = ""
-	}
 	st.Setup = []tui.Step{}
 	for _, ch := range []check{cfg, key, entry, pol, checkOwnerKey(keycmd.DefaultDir())} {
 		next := ""

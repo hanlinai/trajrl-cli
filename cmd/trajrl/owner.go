@@ -1,20 +1,18 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"time"
 
-	"github.com/hanlinai/trajrl-cli/internal/cli/clierr"
 	"github.com/hanlinai/trajrl-cli/internal/cli/keycmd"
 	"github.com/hanlinai/trajrl-cli/internal/ownerkey"
 	"github.com/hanlinai/trajrl-cli/internal/sbxapi"
@@ -45,7 +43,7 @@ func verifiedHostKey(name string) (string, error) {
 	if r := st.ByName(name); r != nil && r.SSHHostKey != "" && r.Policy != "" {
 		return r.SSHHostKey, nil
 	}
-	return "", fmt.Errorf("no host key of %s was verified on this machine: run %s verify %s first", name, prog, name)
+	return "", fmt.Errorf("no host key of %s was verified on this machine: run %s first", name, verifyLine(name))
 }
 
 var errNoQuote = errors.New("they are not available for a sandbox that gives no quote")
@@ -104,13 +102,18 @@ func sshCmd(args []string) int {
 // owner). An error: ssh was not run, or could not be; otherwise ssh's exit
 // status.
 func sandboxSSH(c *config, name string, opts, remote []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	return sandboxSSHContext(context.Background(), c, name, opts, remote, stdin, stdout, stderr)
+}
+
+// sandboxSSHContext is sandboxSSH whose ssh is killed when ctx is done.
+func sandboxSSHContext(ctx context.Context, c *config, name string, opts, remote []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	if c.Domain == "" {
 		return 0, fmt.Errorf("the entry point named no domain for sandbox names: run %s setup", prog)
 	}
 	key, err := verifiedHostKey(name)
 	if err != nil {
 		if k, ok := sharedHostKey(c, name); ok {
-			fmt.Fprintf(stderr, "%s: %s is a sandbox shared with you: its host key is the one its owner gave you (%s), not one verified on this machine\n", prog, name, sharedHostsPath())
+			fmt.Fprintf(os.Stderr, "%s: %s is a sandbox shared with you: its host key is the one its owner gave you (%s), not one verified on this machine\n", prog, name, sharedHostsPath())
 			key, err = k, nil
 		}
 	}
@@ -121,6 +124,9 @@ func sandboxSSH(c *config, name string, opts, remote []string, stdin io.Reader, 
 		}
 	}
 	if err != nil {
+		if _, serr := entryOutput(c, "show", name, "--json"); serr != nil && strings.HasSuffix(serr.Error(), ": not found") {
+			return 0, fmt.Errorf("you have no sandbox named %s: %s ls lists yours", name, prog)
+		}
 		return 0, err
 	}
 	host := name + "." + c.Domain
@@ -153,7 +159,7 @@ func sandboxSSH(c *config, name string, opts, remote []string, stdin io.Reader, 
 		argv = append(argv, "-o", "ProxyCommand="+p+" proxy %h %p")
 	}
 	argv = append(argv, "root@"+host)
-	cmd := exec.Command("ssh", append(argv, remote...)...)
+	cmd := exec.CommandContext(ctx, "ssh", append(argv, remote...)...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 	if err := cmd.Run(); err != nil {
 		var ee *exec.ExitError
@@ -163,76 +169,6 @@ func sandboxSSH(c *config, name string, opts, remote []string, stdin io.Reader, 
 		return 0, err
 	}
 	return 0, nil
-}
-
-// apiFallback is where exec and cp find the pinned key of a sandbox
-// sbxverify's record does not have: the owner's record of the TD it
-// unlocked, by name, and the sandbox's host name at the web router from
-// "show NAME --json", whose ID must be the record's. The key is never the
-// platform's (show's host_key, known-hosts): a sandbox with none on record
-// is refused.
-func apiFallback(c *config) func(name string) (string, string, error) {
-	return func(name string) (string, string, error) {
-		verify := fmt.Sprintf("run %s verify %s (it records the host key the TD vouches for)", prog, name)
-		if strings.Contains(name, ".") || !ownerkey.ValidName(name) {
-			return "", "", fmt.Errorf("no record of %s: name the sandbox by its name, or %s", name, verify)
-		}
-		st, err := ownerState()
-		if err != nil {
-			return "", "", err
-		}
-		r := st.ByName(name)
-		switch {
-		case r == nil:
-			return "", "", fmt.Errorf("no record of %s on this machine: %s", name, verify)
-		case r.SSHHostKey == "":
-			return "", "", fmt.Errorf("your record has no host key of %s (its first boot was confirmed elsewhere): %s", name, verify)
-		case r.Policy == "":
-			return "", "", noQuote(name)
-		}
-		out, err := entryOutput(c, "show", name, "--json")
-		if err != nil {
-			return "", "", err
-		}
-		var v struct {
-			ID       string `json:"id"`
-			HTTPSURL string `json:"https_url"`
-		}
-		if err := json.Unmarshal(out, &v); err != nil {
-			return "", "", fmt.Errorf("show %s: %w", name, err)
-		}
-		if v.ID != r.ID {
-			return "", "", fmt.Errorf("the platform's %s is %s, your record's is %s: %s", name, v.ID, r.ID, verify)
-		}
-		u, err := url.Parse(v.HTTPSURL)
-		if v.HTTPSURL == "" || err != nil || u.Hostname() == "" {
-			return "", "", fmt.Errorf("the platform names no https_url for %s: %s", name, verify)
-		}
-		return r.SSHHostKey, u.Hostname(), nil
-	}
-}
-
-// waitsForKey is how exec and cp explain a sandbox's API that was not
-// reached: if the platform shows name waiting for its owner's key, the
-// error that says so, with exit status 3 (clierr.NeedsOwner); otherwise
-// nil.
-func waitsForKey(c *config) func(name string) error {
-	return func(name string) error {
-		if c.Entry == "" || !ownerkey.ValidName(name) {
-			return nil
-		}
-		out, _, err := entryOutputWithin(c, 15*time.Second, "show", name, "--json")
-		if err != nil {
-			return nil
-		}
-		var v struct {
-			State string `json:"state"`
-		}
-		if json.Unmarshal(out, &v) != nil || v.State != stateWaitingForKey {
-			return nil
-		}
-		return clierr.With(clierr.NeedsOwner, fmt.Errorf("%s waits for its owner's key: run %s unlock %s", name, prog, name))
-	}
 }
 
 // renameCmd is "rename OLD NEW". If the platform's NEW is the sandbox your
@@ -283,4 +219,97 @@ func renameCmd(args []string) int {
 	}
 	keycmd.MainWith(key, keyOptions(c, false))
 	return 0
+}
+
+func rmCmd(args []string) int {
+	c, err := loadConfig()
+	if err != nil {
+		return fail(255, "%v", err)
+	}
+	name, id := "", ""
+	for _, a := range args[1:] {
+		if !strings.HasPrefix(a, "-") {
+			name = a
+			break
+		}
+	}
+	if onRecord(name) {
+		if out, err := entryOutput(c, "show", name, "--json"); err == nil {
+			var v struct {
+				ID string `json:"id"`
+			}
+			if json.Unmarshal(out, &v) == nil {
+				id = v.ID
+			}
+		}
+	}
+	code := forward(c, args, os.Stdin, os.Stdout, os.Stderr)
+	if code == 0 && id != "" {
+		forgetRemoved(c, name, id)
+	}
+	return code
+}
+
+func onRecord(name string) bool {
+	if !ownerkey.ValidName(name) {
+		return false
+	}
+	if st, err := ownerState(); err == nil && st.ByName(name) != nil {
+		return true
+	}
+	ps, err := sbxapi.LoadPins(sbxapi.DefaultPinFile())
+	if err != nil {
+		return false
+	}
+	for k, p := range ps.Sandboxes {
+		if k == name || p.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func forgetRemoved(c *config, name, id string) {
+	files, err := forgetOwnerRecord(c, id)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s: note: your record of %s (%s) could not all be dropped: %v\n", prog, name, id, err)
+	}
+	pins := sbxapi.DefaultPinFile()
+	if gone, err := sbxapi.ForgetPins(pins, id); err != nil {
+		fmt.Fprintf(os.Stderr, "%s: note: %s's pin in %s could not be dropped: %v\n", prog, name, pins, err)
+	} else if len(gone) > 0 {
+		files = append(files, pins)
+	}
+	if len(files) > 0 && !jsonMode {
+		fmt.Printf("%s (%s) is gone from this machine's records too: %s\n", name, id, strings.Join(files, ", "))
+	}
+}
+
+func forgetOwnerRecord(c *config, id string) ([]string, error) {
+	st, err := ownerState()
+	if err != nil {
+		return nil, err
+	}
+	domain := st.Domain()
+	if domain == "" {
+		domain = c.Domain
+	}
+	r, err := st.Forget(id, domain)
+	if r == nil || err != nil {
+		return nil, err
+	}
+	d := keycmd.DefaultDir()
+	files := []string{filepath.Join(d, "sandboxes.json"), filepath.Join(d, "known_hosts")}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return files, nil
+	}
+	mirror := filepath.Join(home, ".ssh", "sbx_known_hosts")
+	if _, err := os.Stat(mirror); err != nil {
+		return files, nil
+	}
+	if _, err := st.WriteSSHMirror(mirror, domain); err != nil {
+		return files, err
+	}
+	return append(files, mirror), nil
 }

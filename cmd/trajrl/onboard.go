@@ -31,7 +31,7 @@ type onboardReport struct {
 func onboardCmd(args []string) int {
 	fs := flag.NewFlagSet(prog+" onboard", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "print the steps as one JSON object; ask nothing")
-	yes := fs.Bool("y", false, "ask nothing; accept the launch policies this trajrl carries, if any")
+	yes := fs.Bool("y", false, "ask nothing; accept the launch policies this trajrl carries, if any, and add setup's lines for ssh root@NAME.DOMAIN to your ssh's config")
 	fs.BoolVar(yes, "yes", false, "same as -y")
 	if err := fs.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -113,12 +113,22 @@ func onboardCmd(args []string) int {
 		if pol.Status != "ok" && (ask || *yes) && acceptPolicy(ask) {
 			pol, polText = onboardPolicy()
 		}
-		return show(pol, polText)
+		if !show(pol, polText) {
+			return false
+		}
+		sshc, sshText, ok := onboardSSHConfig()
+		if !ok {
+			return true
+		}
+		if sshc.Status != "ok" && (*yes && !*asJSON || ask && yesNo("Add setup's lines to your ssh's config, so that ssh root@NAME (and VS Code, scp, git) reaches your sandboxes?")) && setupCmd([]string{"setup"}) == 0 {
+			sshc, sshText, _ = onboardSSHConfig()
+		}
+		return show(sshc, sshText)
 	}
 	walk()
 	rep.Ready = true
 	for _, s := range rep.Setup {
-		rep.Ready = rep.Ready && s.Status == "ok"
+		rep.Ready = rep.Ready && (s.Status == "ok" || s.Name == "ssh-config")
 	}
 	if rep.Ready {
 		rep.Next = prog + " new"
@@ -203,13 +213,23 @@ func onboardPolicy() (tui.Step, string) {
 	switch {
 	case s.Status == "ok":
 		return s, "Launch policy accepted (" + s.Message + ")"
-	case s.Status == "warn" && len(publishedPolicies()) > 0:
-		s.Next = prog + " onboard -y"
-		return s, "Launch policy: none accepted yet"
 	case s.Status == "warn":
 		return s, "Launch policy: none accepted yet"
 	}
 	return s, "Launch policy: " + s.Message
+}
+
+func onboardSSHConfig() (tui.Step, string, bool) {
+	_, c := checkConfig()
+	chs := checkSSHConfig(c)
+	if len(chs) == 0 {
+		return tui.Step{}, "", false
+	}
+	s := stepOf(chs[0])
+	if s.Status == "ok" {
+		return s, "ssh root@NAME." + c.Domain, true
+	}
+	return s, "ssh root@NAME." + c.Domain + ": not set up (optional: " + s.Next + " adds it; " + prog + " ssh NAME works without it)", true
 }
 
 func loginHere() int {

@@ -26,7 +26,6 @@ var Platform = []struct {
 		{Words: "show", Usage: "NAME [--log [--lines N]]", Help: "one sandbox, with how to log in; --log: its serial console"},
 		{Words: "wait", Usage: "NAME [--timeout 30m]", Help: "until NAME is running, or has failed"},
 		{Words: "stop", Usage: "NAME", Help: "stop NAME (trajrl start NAME starts it again)"},
-		{Words: "restart", Usage: "NAME", Help: "stop NAME and start it again"},
 		{Words: "rm", Usage: "NAME --yes", Help: "destroy NAME and its data, for good"},
 		{Words: "sizes", Usage: "", Help: "the sizes there are: vCPUs and memory, GPUs, the price per hour, the GPU machines free now"},
 		{Words: "images", Usage: "", Help: "the guest images there are"},

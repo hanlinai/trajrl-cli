@@ -328,6 +328,31 @@ func (s *State) Rename(old, name string) (*Record, error) {
 	return &c, nil
 }
 
+func (s *State) Forget(id, domain string) (*Record, error) {
+	unlock, err := s.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if err := s.reload(); err != nil {
+		return nil, err
+	}
+	r := s.doc.Sandboxes[id]
+	if r == nil {
+		return nil, nil
+	}
+	delete(s.doc.Sandboxes, id)
+	if err := s.write(); err != nil {
+		return nil, err
+	}
+	for _, f := range []string{r.Name, strings.Join(SandboxHosts(r.Name, domain), ",")} {
+		if err := s.dropKnownHosts(f); err != nil {
+			return r, err
+		}
+	}
+	return r, nil
+}
+
 // MoveHostKey pins key for hosts in the known_hosts file, as PinHostKey
 // does, and drops the line it had for exactly the hosts from (a sandbox's
 // old name, after a rename). Lines for other host lists are left as they
