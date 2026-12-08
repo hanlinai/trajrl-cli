@@ -41,6 +41,7 @@ import (
 // sandboxView is what sbxkey reads of `show NAME --json`.
 type sandboxView struct {
 	State     string `json:"state"`
+	Reason    string `json:"reason"`
 	Size      string `json:"size"`
 	VCPUs     int    `json:"vcpus"`
 	MemoryGiB int    `json:"memory_gib"`

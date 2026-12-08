@@ -43,6 +43,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -121,9 +122,21 @@ func die(err error) {
 	if ownerkey.Tool == "sbxkey" {
 		code = clierr.Failed
 	}
-	clierr.Write(os.Stderr, ownerkey.Tool, asJSON, code, err.Error())
+	next := ""
+	var n *nextErr
+	if errors.As(err, &n) {
+		next = n.next
+	}
+	clierr.WriteNext(os.Stderr, ownerkey.Tool, asJSON, code, err.Error(), next)
 	os.Exit(code)
 }
+
+type nextErr struct {
+	error
+	next string
+}
+
+var sandboxLimitRe = regexp.MustCompile(`sandbox limit reached: (\d+) of (\d+)\s*$`)
 
 // usageExit ends the command on a wrong command line: text, the usage, on
 // stderr, or with --json {"error": "usage: ...", "code": 2}.
@@ -161,7 +174,9 @@ type Options struct {
 	ArgsAfterName bool
 	Ready         func(given map[string]bool, dir string) []string
 	// JSON: --json is among the arguments (trajrl's new, start, unlock).
-	JSON bool
+	JSON        bool
+	Restart     bool
+	NoSSHConfig bool
 }
 
 // options are this run's.
@@ -341,6 +356,13 @@ func MainWith(args []string, opt Options) {
 	}
 }
 
+func withoutOwnUnlock(out, name string) string {
+	if i := strings.Index(out, name+" waits for its owner's key, which this service never holds."); i >= 0 {
+		out = strings.TrimRight(out[:i], "\n")
+	}
+	return strings.Replace(out, "; run on your own machine: trajrl unlock "+name+" -first-boot)", ")", 1)
+}
+
 func defineFlags(fs *flag.FlagSet, o *opts, cmd string, boot, jsonFlag bool) (parsed func()) {
 	fs.StringVar(&o.dir, "dir", defaultDir(), "where the key file, the state and known_hosts are")
 	fs.StringVar(&o.passFile, "passphrase-file", "", "a file only you can read holding the key file's passphrase (default: asked on the terminal)")
@@ -375,7 +397,7 @@ func defineFlags(fs *flag.FlagSet, o *opts, cmd string, boot, jsonFlag bool) (pa
 		fs.StringVar(&o.prompt.provider, "agent-provider", "", "(new, with -prompt, -agent pi) the provider of pi's key (default anthropic)")
 		fs.BoolVar(&o.prompt.noKey, "no-agent-key", false, "(new, with -prompt) put no key in the sandbox; add one later")
 		fs.Var(&o.knownHosts, "known-host", "a host name to pin the SSH host key for (default: the sandbox's name)")
-		fs.DurationVar(&o.wait, "wait", ownerkey.PreambleWait, "how long to wait for the platform to hand over the TD's connection")
+		fs.DurationVar(&o.wait, "wait", ownerkey.PreambleWait, "how long to wait for the platform to hand over the TD's connection, and then for the sandbox to take SSH logins")
 		if rehearsalFlags != nil {
 			parsed = rehearsalFlags(fs)
 		}
@@ -760,7 +782,11 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 		script = string(b)
 	}
 	// -env pairs become a prelude to the script (env.go); the limit counts both.
-	setup, err := setupWithEnv(o.env, script, proto.MaxSetupScript)
+	hostname := ""
+	if isNew || o.firstBoot {
+		hostname = name
+	}
+	setup, err := setupWithEnv(hostname, o.env, script, proto.MaxSetupScript)
 	if err != nil {
 		return err
 	}
@@ -821,6 +847,9 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 	if err != nil {
 		return err
 	}
+	if r := st.ByName(name); o.firstBoot && script == "" && len(o.env) == 0 && r != nil && r.Provisioned {
+		setup = ""
+	}
 	m, err := loadMaster(o)
 	if err != nil {
 		return err
@@ -846,18 +875,28 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 		}
 		authorized = string(ssh.MarshalAuthorizedKey(k))
 	}
+	if isNew {
+		out, err := ownerkey.RunEntry(entry, append([]string{"new", name}, entryArgs...))
+		if out = withoutOwnUnlock(out, name); out != "" {
+			fmt.Fprintln(os.Stderr, out) // filtered: no escape sequences
+		}
+		if m := sandboxLimitRe.FindStringSubmatch(fmt.Sprint(err)); m != nil {
+			rm := ownerkey.Command("rm NAME")
+			return &nextErr{fmt.Errorf("sandbox limit reached: %s of %s, stopped ones included: remove one (%s)", m[1], m[2], rm), rm}
+		}
+		if err != nil {
+			return err
+		}
+	}
 	if isNew || o.firstBoot {
 		fmt.Fprintf(os.Stderr, "root's authorized_keys in %s at its first boot:\n%s", name, ownerkey.Printable(authorized))
 		if o.image != "" {
 			fmt.Fprintf(os.Stderr, "its image, pulled and checked by its TD at the first boot: %s\n", o.image)
 		}
 	}
-	if isNew {
-		out, err := ownerkey.RunEntry(entry, append([]string{"new", name}, entryArgs...))
-		if out != "" {
-			fmt.Fprintln(os.Stderr, out) // filtered: no escape sequences
-		}
-		if err != nil {
+	if options.Restart {
+		fmt.Fprintf(os.Stderr, "Stopping %s...\n", name)
+		if _, err := ownerkey.RunEntry(entry, []string{"stop", name}); err != nil {
 			return err
 		}
 	}
@@ -893,6 +932,10 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 		syncSSHPins(o, st, name, domain)
 	}
 	report(name, res, err, o)
+	var final *sandboxView
+	if err == nil && !(isNew && noWait(entryArgs)) {
+		final, err = awaitRunning(entry, name, o.wait, os.Stderr)
+	}
 	if err == nil && res.Mode == proto.ModeTDX {
 		// The quote at unlock is taken before the TD commits RTMR3 to the
 		// secret and to its image (#112); the running sandbox's quote
@@ -901,7 +944,9 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 	}
 	if err == nil && asJSON {
 		var state *string
-		if v, serr := showSandbox(entry, name); serr == nil && v.State != "" {
+		if final != nil {
+			state = &final.State
+		} else if v, serr := showSandbox(entry, name); serr == nil && v.State != "" {
 			state = &v.State
 		}
 		hostKey := res.HostKey
@@ -937,6 +982,34 @@ func bootShape(entry *ssh.Client, name string, isNew bool, asked Asked) (size st
 		return "", 0, 0, fmt.Errorf("REFUSED: you asked for the offer %s (%d vCPUs and %d GiB of memory), and the platform made %s with %s: nothing was sent, and it is not unlocked. Remove it: rm %s --yes", asked.Offer, asked.VCPUs, asked.MemoryGiB, name, is, name)
 	}
 	return size, vcpus, memoryGiB, nil
+}
+
+func noWait(entryArgs []string) bool {
+	return slices.Contains(entryArgs, "--no-wait") || slices.Contains(entryArgs, "-no-wait")
+}
+
+func awaitRunning(entry *ssh.Client, name string, wait time.Duration, errw io.Writer) (*sandboxView, error) {
+	fmt.Fprintf(errw, "Waiting for %s to take SSH logins (up to %v)...\n", name, wait)
+	began := time.Now()
+	state := "unknown"
+	for end := began.Add(wait); ; {
+		v, err := showSandbox(entry, name)
+		if err == nil {
+			state = v.State
+			switch v.State {
+			case "running":
+				fmt.Fprintf(errw, "%s takes SSH logins now (after %v).\n", name, time.Since(began).Round(time.Second))
+				return v, nil
+			case "starting", "unknown":
+			default:
+				return v, fmt.Errorf("%s was unlocked, but is %s: %s", name, v.State, v.Reason)
+			}
+		}
+		if time.Now().After(end) {
+			return nil, fmt.Errorf("%s was unlocked, but did not take SSH logins within %v (it is %s)", name, wait, state)
+		}
+		time.Sleep(time.Second)
+	}
 }
 
 // verifyLine is the command that checks the running sandbox name with the

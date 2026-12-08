@@ -104,7 +104,7 @@ func verifiedHostKeyOf(name, id string) (string, error) {
 		}
 		return r.SSHHostKey, nil
 	}
-	return "", fmt.Errorf("no host key of %s (%s) was verified on this machine: run %s verify %s first", name, id, prog, name)
+	return "", fmt.Errorf("no host key of %s (%s) was verified on this machine: run %s first", name, id, verifyLine(name))
 }
 
 // shareLine is the known_hosts line of your sandbox name for those it is

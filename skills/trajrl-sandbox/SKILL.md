@@ -32,7 +32,9 @@ These hold for every command below, with no exception:
   it needs them: a sign-in in a browser, a passphrase, or a file only they have (`FILE`, `NAME`).
 - **JSON for reading.** Add `--json` to every entry point command (`ls`, `show`, `stop`, ...) and
   parse that; the plain text is for people and changes.
-- Commands that ask for a passphrase (`new`, `start`, `unlock`, `verify -owner`) need the human at
+- **Always give NAME.** Without it, `ssh`, `exec` and `cp` use the sandbox current in the shell,
+  and each command you run starts in a new shell that has none. `trajrl ls --json` lists the names.
+- Commands that ask for a passphrase (`new`, `start`, `restart`, `unlock`, `verify -owner`) need the human at
   the terminal, or a `-passphrase-file FILE` the human named.
 
 ## Set up once
@@ -50,7 +52,8 @@ The human pastes the line from the website's Settings, `trajrl setup -entry HOST
 | create (verifies the TD, unlocks the first boot) | `trajrl new NAME [--offer ID \| --vcpus N --memory GIB] [--image I]` |
 | start a stopped one, or unlock one in state `waiting for its owner's key` | `trajrl start NAME`, `trajrl unlock NAME` |
 | wait until running | `trajrl wait NAME --json` |
-| stop, restart | `trajrl stop NAME --json`, `trajrl restart NAME --json` |
+| stop | `trajrl stop NAME --json` |
+| restart: stop, then start and unlock | `trajrl restart NAME --json` |
 | rename | `trajrl rename OLD NEW` |
 | delete for good (ask first) | `trajrl rm NAME --yes --json` |
 | why it does not come up | `trajrl show NAME --log --json` |
@@ -62,12 +65,15 @@ accept it. Report the message to the human; it is theirs to decide (rules above)
 ## Inside a sandbox
 
 - `trajrl ssh NAME -- COMMAND` logs in with the host key verified on this machine.
-- `trajrl exec [-cwd DIR] [-e K=V] [-stdin] [-timeout SECONDS] NAME -- COMMAND [ARG...]` runs one
-  command over the sandbox's HTTPS API; its exit status is the command's. Flags go before NAME.
-- `trajrl cp LOCAL NAME:/PATH` and `trajrl cp NAME:/PATH LOCAL` copy one file.
+- `trajrl exec [-cwd DIR] [-env K=V]... [-stdin] [-timeout SECONDS] NAME -- COMMAND [ARG...]` runs
+  one command, without a shell, over the same ssh path; its exit status is the command's (137 when
+  killed at the time limit, default 60, at most 300). Stdin is empty unless `-stdin`. Flags go
+  before NAME.
+- `trajrl cp LOCAL NAME:/PATH` and `trajrl cp NAME:/PATH LOCAL` copy one file over ssh too.
 
-All three accept only a host key verified here. Refused with "run trajrl verify NAME": run
-`trajrl verify NAME`, then try again.
+All three accept only a host key verified here. When one is refused, its message names the one
+command to run first (`trajrl verify NAME`, `trajrl unlock NAME`, `trajrl start NAME`); run it,
+then try again.
 
 ## Web, network, copies
 

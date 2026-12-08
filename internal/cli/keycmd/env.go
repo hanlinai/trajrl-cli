@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/hanlinai/trajrl-cli/internal/ownerkey"
 )
 
 const (
@@ -114,9 +116,14 @@ func envPrelude(pairs [][2]string) string {
 // withEnv puts the prelude in front of the owner's script. The script is run
 // as its own file, so that its #! line, whatever its language, is kept, with
 // the pairs exported to it; with no script the prelude alone is the setup
-// script. With no pairs the script is returned as it is.
-func withEnv(pairs [][2]string, script string) string {
-	p := envPrelude(pairs)
+// script. With no name and no pairs the script is returned as it is.
+func withEnv(name string, pairs [][2]string, script string) string {
+	p := hostPrelude(name)
+	if e := envPrelude(pairs); p == "" {
+		p = e
+	} else {
+		p += strings.TrimPrefix(e, "#!/bin/sh\n")
+	}
 	if p == "" || script == "" {
 		return p + script
 	}
@@ -133,17 +140,32 @@ func withEnv(pairs [][2]string, script string) string {
 
 // setupWithEnv is what -setup-script and -env give together, refused when it
 // is over proto.MaxSetupScript.
-func setupWithEnv(envArgs []string, script string, max int) (string, error) {
+func setupWithEnv(name string, envArgs []string, script string, max int) (string, error) {
 	pairs, err := parseEnv(envArgs)
 	if err != nil {
 		return "", err
 	}
-	s := withEnv(pairs, script)
+	s := withEnv(name, pairs, script)
 	if len(s) > max {
-		if len(pairs) > 0 {
-			return "", fmt.Errorf("the setup script with the -env prelude is %d bytes; at most %d", len(s), max)
+		if len(script) > max {
+			return "", fmt.Errorf("the setup script is %d bytes; at most %d", len(script), max)
 		}
-		return "", fmt.Errorf("the setup script is %d bytes; at most %d", len(s), max)
+		what := "the prelude that sets the hostname"
+		if len(pairs) > 0 {
+			what = "the -env prelude"
+			if name != "" {
+				what = "the prelude that sets the hostname and -env"
+			}
+		}
+		return "", fmt.Errorf("the setup script with %s is %d bytes; at most %d (the script itself at most %d)", what, len(s), max, max-(len(s)-len(script)))
 	}
 	return s, nil
+}
+
+func hostPrelude(name string) string {
+	if name == "" {
+		return ""
+	}
+	return "#!/bin/sh\n" +
+		fmt.Sprintf("hostnamectl set-hostname '%s' && sed -i \"s/^127\\.0\\.1\\.1 .*/127.0.1.1 $(hostname)/\" /etc/hosts || echo '%s: the hostname was not set' >&2\n", name, ownerkey.Tool)
 }

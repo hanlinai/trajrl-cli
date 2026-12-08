@@ -14,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/hanlinai/trajrl-cli/internal/ownerkey"
 )
 
 func TestNewName(t *testing.T) {
@@ -77,40 +79,46 @@ func inSession(t *testing.T, own bool, args ...string) (string, string, int) {
 
 func TestCurrentSandbox(t *testing.T) {
 	e := newFakeEntry(t, func(cmd string, _ io.Reader, out, errw io.Writer) int {
+		if cmd == "ls --json" {
+			fmt.Fprintln(out, `[{"name":"duck"},{"name":"web"}]`)
+			return 0
+		}
 		fmt.Fprintf(errw, "%s: which sandbox?\n", cmd)
 		return 2
 	})
 	h := newHome(t, e)
-	addr, pin := fakeAPI(t)
-	api := []string{"-pin", pin, "-connect", addr, "-host", "web-alice.sbx.example", "-i", h.keyFile}
+	fakeSSH(t)
+	api := []string{"-i", h.keyFile}
 	local := filepath.Join(h.dir, "f")
 	os.WriteFile(local, []byte("four"), 0o644)
+	remote := filepath.Join(h.dir, "r")
 	const using = "using duck (current in this shell)\n"
-	const none = "trajrl: no sandbox given and none current in this shell: create one with trajrl new, or give its name\n"
+	const none = "trajrl: no sandbox named and none current in this shell: give its name (yours: duck, web)\n"
 
 	if _, errs, code := trajrl(t, "", append(append([]string{"exec"}, api...), "--", "true")...); code != 2 || errs != none {
 		t.Fatalf("exec, none current: %d %q", code, errs)
 	}
 	setCurrent("duck")
-
-	if _, errs, code := trajrl(t, "", append(append([]string{"exec"}, api...), "--", "true")...); code != 7 || !strings.HasPrefix(errs, using) {
-		t.Fatalf("exec, current: %d %q", code, errs)
-	}
-	if _, errs, code := trajrl(t, "", append(append([]string{"exec"}, api...), "web", "--", "true")...); code != 7 || strings.Contains(errs, "using") {
-		t.Fatalf("exec web: %d %q", code, errs)
-	}
-	if out, errs, code := trajrl(t, "", append(append([]string{"cp"}, api...), "--json", local, ":/root/f")...); code != 0 || !strings.HasPrefix(errs, using) || !strings.Contains(errs, "-> duck:/root/f") || out != `{"direction":"in","path":"/root/f","bytes":4}`+"\n" {
-		t.Fatalf("cp to :/PATH: %d %q %q", code, out, errs)
-	}
-	if _, errs, code := trajrl(t, "", append(append([]string{"cp"}, api...), "web:/root/f", local)...); code != 0 || strings.Contains(errs, "using") || !strings.Contains(errs, "web:/root/f ->") {
-		t.Fatalf("cp from web: %d %q", code, errs)
-	}
 	if _, errs, code := trajrl(t, "", "ssh"); code != 255 || !strings.HasPrefix(errs, using) || !strings.Contains(errs, "no host key of duck") {
 		t.Fatalf("ssh, current: %d %q", code, errs)
 	}
+	putRecord(t, ownerkey.Record{ID: idB, Name: "duck", SSHHostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl", Policy: "img"})
+
+	if _, errs, code := trajrl(t, "", append(append([]string{"exec"}, api...), "--", "sh", "-c", "exit 7")...); code != 7 || !strings.HasPrefix(errs, using) {
+		t.Fatalf("exec, current: %d %q", code, errs)
+	}
+	if _, errs, code := trajrl(t, "", append(append([]string{"exec"}, api...), "web", "--", "sh", "-c", "exit 7")...); code != 7 || strings.Contains(errs, "using") {
+		t.Fatalf("exec web: %d %q", code, errs)
+	}
+	if out, errs, code := trajrl(t, "", append(append([]string{"cp"}, api...), "--json", local, ":"+remote)...); code != 0 || !strings.HasPrefix(errs, using) || !strings.Contains(errs, "-> duck:"+remote) || out != `{"direction":"in","path":"`+remote+`","bytes":4}`+"\n" {
+		t.Fatalf("cp to :/PATH: %d %q %q", code, out, errs)
+	}
+	if _, errs, code := trajrl(t, "", append(append([]string{"cp"}, api...), "web:"+remote, local)...); code != 0 || strings.Contains(errs, "using") || !strings.Contains(errs, "web:"+remote+" ->") {
+		t.Fatalf("cp from web: %d %q", code, errs)
+	}
 
 	if _, errs, code := inSession(t, true, append(append([]string{"exec"}, api...), "--json", "--", "true")...); code != 2 ||
-		errs != `{"error":"no sandbox given and none current in this shell: create one with trajrl new, or give its name","code":2,"next":"trajrl new"}`+"\n" {
+		errs != `{"error":"no sandbox named and none current in this shell: give its name (yours: duck, web)","code":2,"next":"trajrl ls"}`+"\n" {
 		t.Fatalf("exec in another session: %d %q", code, errs)
 	}
 	if _, errs, code := inSession(t, true, "ssh"); code != 2 || errs != none {
@@ -123,7 +131,7 @@ func TestCurrentSandbox(t *testing.T) {
 		}
 	}
 	execs, _ := e.seen()
-	if strings.Join(execs, ",") != "rm,stop,restart" {
+	if strings.Join(execs, ",") != "ls --json,show duck --json,ls --json,ls --json,rm,stop" {
 		t.Errorf("the entry point was asked %q", execs)
 	}
 

@@ -170,7 +170,7 @@ func TestKeys(t *testing.T) {
 		{"ssh", []string{"s"}, "trajrl ssh web", Terminal},
 		{"verify", []string{"down", "down", "v"}, "trajrl verify db", Background},
 		{"stop", []string{"j", "x"}, "trajrl stop api", Background},
-		{"restart running", []string{"j", "r"}, "trajrl restart api", Background},
+		{"restart running", []string{"j", "r"}, "trajrl restart api", Terminal},
 		{"start stopped", []string{"j", "j", "j", "r"}, "trajrl start old", Terminal},
 		{"k back up", []string{"j", "j", "k", "u"}, "trajrl unlock api", Terminal},
 		{"from the details", []string{"j", "j", "enter", "v"}, "trajrl verify db", Background},

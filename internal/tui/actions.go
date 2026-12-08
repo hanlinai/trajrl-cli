@@ -55,7 +55,7 @@ func actionFor(prog, key string, sb Sandbox) (Action, bool) {
 		if startable(sb.State) {
 			return Action{[]string{prog, "start", sb.Name}, Terminal}, true
 		}
-		return Action{[]string{prog, "restart", sb.Name}, Background}, true
+		return Action{[]string{prog, "restart", sb.Name}, Terminal}, true
 	}
 	return Action{}, false
 }

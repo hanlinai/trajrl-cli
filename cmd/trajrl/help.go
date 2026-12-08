@@ -16,7 +16,7 @@ var ownGroups = []struct {
 	Names []string
 }{
 	{"Start here", []string{"onboard", "auth", "setup", "doctor", "status", "dashboard"}},
-	{"Sandboxes, checked on this machine", []string{"new", "start", "unlock", "restore", "verify", "ssh", "proxy", "exec", "cp", "rename", "known-hosts"}},
+	{"Sandboxes, checked on this machine", []string{"new", "start", "restart", "unlock", "restore", "verify", "ssh", "proxy", "exec", "cp", "rename", "known-hosts"}},
 	{"Your keys and the images you accept", []string{"key", "keys", "recovery-key", "policy"}},
 	{"Sharing and backups", []string{"share", "backup"}},
 	{"More", []string{"tui", "skills", "version", "update", "help", "entry", "sbxkey", "sbxverify", "sbxapi"}},
@@ -84,7 +84,11 @@ func helpCmd(args []string) int {
 		helpLine(os.Stdout, c.Name, c.Usage, c.Help)
 		if slices.Contains(withPlatformText, c.Name) {
 			if text, err := platformHelp(); err == nil {
-				if sec := helpSection(text, words); sec != "" {
+				sec := helpSection(text, words)
+				if c.Name == "new" {
+					sec = withoutEntryScript(sec)
+				}
+				if sec != "" {
 					fmt.Printf("\nThe platform's %s, which %s hands the rest to:\n%s", strings.Join(words, " "), prog, sec)
 				}
 			}
@@ -168,6 +172,23 @@ func helpSection(text string, words []string) string {
 		}
 		if in {
 			b.WriteString(l + "\n")
+		}
+	}
+	return b.String()
+}
+
+func withoutEntryScript(sec string) string {
+	var b strings.Builder
+	skip := false
+	for _, l := range strings.SplitAfter(sec, "\n") {
+		l = strings.Replace(l, " [--setup-script -]", "", 1)
+		if strings.HasPrefix(l, "  ") && len(l) > 2 && l[2] != ' ' {
+			skip = false
+		} else if strings.Contains(l, "--setup-script") {
+			skip = true
+		}
+		if !skip {
+			b.WriteString(l)
 		}
 	}
 	return b.String()

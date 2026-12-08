@@ -255,6 +255,8 @@ func checkPolicies() check {
 		return check{"policies", "fail", err.Error(), prog + " policy list"}
 	case len(bad) > 0:
 		return check{"policies", "fail", fmt.Sprintf("not usable in %s: %s", policyDir(), strings.Join(bad, " ")), prog + " policy rm NAME, then " + prog + " policy add FILE"}
+	case len(good) == 0 && len(publishedPolicies()) > 0:
+		return check{"policies", "warn", "no launch policy in " + policyDir() + ": new, start, unlock and verify need one", prog + " onboard -y (accepts the ones this " + prog + " carries)"}
 	case len(good) == 0:
 		return check{"policies", "warn", "no launch policy in " + policyDir() + ": new, start, unlock and verify need one", prog + " policy add FILE"}
 	}

@@ -12,9 +12,17 @@ func sessionKey() (string, string) {
 	if err != nil || sid <= 0 {
 		return "", ""
 	}
-	p, err := unix.SysctlKinfoProc("kern.proc.pid", sid)
-	if err != nil {
+	stamp := processStamp(sid)
+	if stamp == "" {
 		return "", ""
 	}
-	return strconv.Itoa(sid), fmt.Sprint(p.Proc.P_starttime.Sec, p.Proc.P_starttime.Usec)
+	return strconv.Itoa(sid), stamp
+}
+
+func processStamp(pid int) string {
+	p, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprint(p.Proc.P_starttime.Sec, p.Proc.P_starttime.Usec)
 }

@@ -71,12 +71,26 @@ func (v *TDX) ExplainRunning(ctx context.Context, raw []byte, reportData [64]byt
 	}
 
 	// The launch policy: the one that matches in full if there is one,
-	// otherwise the first, field by field.
+	// otherwise the one closest to the quote, field by field.
 	policies := append([]*Policy{v.Policy}, v.Also...)
 	after := proto.RTMR3Running(proto.RTMR3BootDone(), image)
+	rt := body.GetRtmrs()
+	closeness := func(d *policyBytes) int {
+		n := 0
+		if bytes.Equal(body.GetMrTd(), d.mrtd) {
+			n++
+		}
+		for i, want := range [][]byte{d.rtmr0, d.rtmr1, d.rtmr2} {
+			if i < len(rt) && bytes.Equal(rt[i], want) {
+				n++
+			}
+		}
+		return n
+	}
 	var pol *Policy
 	var pb *policyBytes
 	var whole error
+	best := -1
 	for _, p := range policies {
 		if p == nil {
 			continue
@@ -86,11 +100,12 @@ func (v *TDX) ExplainRunning(ctx context.Context, raw []byte, reportData [64]byt
 			continue
 		}
 		err = checkPolicy(quote, body, d, p.BindMRConfigID, reportData, sandboxID, after[:])
-		if pol == nil || err == nil {
-			pol, pb, whole = p, d, err
-		}
 		if err == nil {
+			pol, pb, whole = p, d, nil
 			break
+		}
+		if n := closeness(d); n > best {
+			pol, pb, whole, best = p, d, err, n
 		}
 	}
 	if pol == nil {

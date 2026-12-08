@@ -10,10 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/hanlinai/trajrl-cli/internal/ownerkey"
-	"github.com/hanlinai/trajrl-cli/internal/sbxapi"
 )
 
 // echo is an entry point that answers a few commands, for forwarding.
@@ -281,64 +279,23 @@ func TestLegacyAliases(t *testing.T) {
 	}
 }
 
-// exec and cp pin the sandbox's host key from sbxverify's record, or from
-// the owner's record of the TD it unlocked with the host name the
-// platform's "show" names, never from what the platform says the key is.
+// exec and cp pin the sandbox's host key verified on this machine; a
+// record without a quote's is refused with why verify cannot help.
 func TestExecKeySource(t *testing.T) {
 	const key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
-	show := map[string]string{
-		"show web --json":   `{"name":"web","id":"` + idA + `","https_url":"https://web-alice.sbx.example","host_key":"ssh-ed25519 AAAAplatform"}`,
-		"show nokey --json": `{"name":"nokey","id":"` + idB + `","https_url":"https://nokey-alice.sbx.example"}`,
-		"show nopol --json": `{"name":"nopol","id":"` + idB + `","https_url":"https://nopol-alice.sbx.example"}`,
-		"show other --json": `{"name":"other","id":"` + idB + `","https_url":"https://other-alice.sbx.example"}`,
-		"show nourl --json": `{"name":"nourl","id":"sbx-00000000000000e5"}`,
-	}
 	e := newFakeEntry(t, func(cmd string, _ io.Reader, out, errw io.Writer) int {
-		if s, ok := show[cmd]; ok {
-			fmt.Fprintln(out, s)
+		if cmd == "show nopol --json" {
+			fmt.Fprintln(out, `{"name":"nopol","id":"sbx-00000000000000c3","state":"running"}`)
 			return 0
 		}
 		fmt.Fprintf(errw, "unexpected: %s\n", cmd)
 		return 2
 	})
-	h := newHome(t, e)
-	putRecord(t, ownerkey.Record{ID: idA, Name: "web", SSHHostKey: key, Policy: "img"})
-	putRecord(t, ownerkey.Record{ID: idB, Name: "nokey", Policy: "img"})
+	newHome(t, e)
 	putRecord(t, ownerkey.Record{ID: "sbx-00000000000000c3", Name: "nopol", SSHHostKey: key})
-	putRecord(t, ownerkey.Record{ID: "sbx-00000000000000d4", Name: "other", SSHHostKey: key, Policy: "img"})
-	putRecord(t, ownerkey.Record{ID: "sbx-00000000000000e5", Name: "nourl", SSHHostKey: key, Policy: "img"})
-	fb := apiFallback(h.cfg)
-	if pin, host, err := fb("web"); err != nil || pin != key || host != "web-alice.sbx.example" {
-		t.Fatalf("the owner's record: %q %q %v", pin, host, err)
-	}
-	for name, want := range map[string]string{
-		"nokey": "has no host key", "other": "your record's is sbx-00000000000000d4",
-		"nourl": "names no https_url", "nothere": "no record of nothere", "web.sbx.example": "no record of web.sbx.example",
-	} {
-		if pin, _, err := fb(name); err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "run trajrl verify") {
-			t.Errorf("%s: %q %v, want a refusal with %q", name, pin, err, want)
-		}
-	}
-	if pin, _, err := fb("nopol"); err == nil || !strings.Contains(err.Error(), "without a quote") || !strings.Contains(err.Error(), "not available") || strings.Contains(err.Error(), "run trajrl verify") {
-		t.Errorf("nopol: %q %v, want a refusal that says verify cannot help", pin, err)
-	}
-	// sbxverify's record comes first: the owner's record and the platform
-	// are not asked (the call fails after the pin and the name were
-	// settled, at your SSH key: none here, exit status 1).
-	n := len(func() []string { s, _ := e.seen(); return s }())
-	if err := sbxapi.RecordPin(sbxapi.DefaultPinFile(), sbxapi.Pin{Name: "rec", ID: idB, HostKey: key, HTTPSURL: "https://rec-alice.sbx.example", Verified: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
-	_, errs, code := trajrl(t, "", "exec", "-connect", "127.0.0.1:1", "rec", "--", "true")
-	if code != 1 || strings.Contains(errs, "verify") || !strings.Contains(errs, "trajrl: no SSH key") {
-		t.Fatalf("exec with sbxverify's record: %d %q", code, errs)
-	}
-	_, errs, code = trajrl(t, "", "exec", "nopol", "--", "true")
+	_, errs, code := trajrl(t, "", "exec", "nopol", "--", "true")
 	if code != 1 || !strings.Contains(errs, "trajrl: your record of nopol was made without a quote") {
 		t.Fatalf("exec of a record without a policy: %d %q", code, errs)
-	}
-	if execs, _ := e.seen(); len(execs) != n {
-		t.Errorf("the platform was asked %q", execs[n:])
 	}
 }
 

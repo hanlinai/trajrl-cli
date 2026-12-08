@@ -6,23 +6,13 @@ package main
 // point.
 
 import (
-	"crypto/ed25519"
-	"crypto/rand"
-	"crypto/sha256"
-	"crypto/tls"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"golang.org/x/crypto/ssh"
 
 	"github.com/hanlinai/trajrl-cli/internal/ownerkey"
 	"github.com/hanlinai/trajrl-cli/internal/sbxapi"
@@ -193,82 +183,49 @@ func TestBootJSONFlagIsTrajrls(t *testing.T) {
 	}
 }
 
-// fakeAPI is a sandbox's HTTPS API (cmd/sandbox-api's /v1), with host key
-// srv: exec answers in its NDJSON with what it was asked, files are kept
-// in memory.
-func fakeAPI(t *testing.T) (addr, pin string) {
+// fakeSSH puts a stand-in ssh first on PATH: it runs the remote command
+// here with sh, as the sandbox's shell would; web gets a verified host key.
+func fakeSSH(t *testing.T) {
 	t.Helper()
-	_, srv, _ := ed25519.GenerateKey(rand.Reader)
-	cert, err := sbxapi.SelfSigned(srv, true)
-	if err != nil {
+	if _, err := os.Stat("/bin/sh"); err != nil {
+		t.Skip("no /bin/sh for the stand-in ssh")
+	}
+	bin := t.TempDir()
+	script := "#!/bin/sh\nwhile [ $# -gt 0 ]; do case $1 in root@*) shift; break;; esac; shift; done\nexec sh -c \"$*\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	files := map[string][]byte{"/etc/motd": []byte("hello from web\n")}
-	line := func(w io.Writer, l sbxapi.Line) { json.NewEncoder(w).Encode(l) }
-	s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == "POST" && r.URL.Path == "/v1/exec":
-			var e sbxapi.Exec
-			json.NewDecoder(r.Body).Decode(&e)
-			stdin, _ := base64.StdEncoding.DecodeString(e.StdinB64)
-			line(w, sbxapi.Line{Stdout: []byte(fmt.Sprintf("argv=%q cwd=%s env=%v timeout=%d\n", e.Argv, e.Cwd, e.Env, e.TimeoutS))})
-			line(w, sbxapi.Line{Stdout: append([]byte("stdin="), stdin...)})
-			line(w, sbxapi.Line{Stderr: []byte("a warning\n")})
-			code := 7
-			line(w, sbxapi.Line{ExitCode: &code})
-		case r.Method == "PUT" && r.URL.Path == "/v1/files":
-			b, _ := io.ReadAll(r.Body)
-			p := r.URL.Query().Get("path")
-			files[p] = b
-			sum := sha256.Sum256(b)
-			json.NewEncoder(w).Encode(sbxapi.PutResult{Path: p, Size: int64(len(b)), SHA256: hex.EncodeToString(sum[:])})
-		case r.Method == "GET" && r.URL.Path == "/v1/files":
-			b, ok := files[r.URL.Query().Get("path")]
-			if !ok {
-				w.WriteHeader(404)
-				fmt.Fprintln(w, `{"error":"no such file"}`)
-				return
-			}
-			w.Write(b)
-		default:
-			w.WriteHeader(404)
-		}
-	}))
-	// No ALPN on this side (an empty list, not httptest's default): the
-	// client's sandbox-api/1 is ignored and HTTP/1.1 runs, as the real
-	// API's wrapped connection does (cmd/sandbox-api/server.go).
-	s.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, ClientAuth: tls.RequireAnyClientCert, MinVersion: tls.VersionTLS13,
-		NextProtos: []string{}}
-	s.StartTLS()
-	t.Cleanup(s.Close)
-	sp, _ := ssh.NewPublicKey(srv.Public())
-	return s.Listener.Addr().String(), strings.TrimSpace(string(ssh.MarshalAuthorizedKey(sp)))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	putRecord(t, ownerkey.Record{ID: idA, Name: "web", SSHHostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl", Policy: "img"})
 }
 
-// exec --json: the API's own NDJSON lines (stdout and stderr base64), the
-// last {"exit_code": N}, and trajrl's exit status the command's; -cwd,
-// -env (and -e), -timeout and -stdin reach the API.
+// exec --json: NDJSON lines (stdout and stderr base64), the last
+// {"exit_code": N}, and trajrl's exit status the command's; -cwd, -env
+// (and -e) and -stdin reach the command.
 func TestExecJSON(t *testing.T) {
-	h := newHome(t, nil)
-	addr, pin := fakeAPI(t)
-	api := []string{"-pin", pin, "-connect", addr, "-host", "web-alice.sbx.example", "-i", h.keyFile}
-	args := append(append([]string{"exec"}, api...), "-cwd", "/srv", "-env", "A=1", "-e", "B=2", "-timeout", "9", "-stdin", "web", "--json", "--", "sh", "-c", "echo --json")
+	h := newHome(t, newFakeEntry(t, echo))
+	fakeSSH(t)
+	args := []string{"exec", "-cwd", h.dir, "-env", "A=1", "-e", "B=it's", "-timeout", "9", "-stdin", "web", "--json", "--", "sh", "-c", "echo \"$A $B $(pwd)\"; cat; echo a warning >&2; exit 7"}
 	out, errs, code := trajrl(t, "some input", args...)
 	t.Logf("trajrl exec --json, stdout:\n%s", out)
 	if code != 7 || errs != "" {
 		t.Fatalf("exec --json: %d %q %q", code, out, errs)
 	}
-	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
-	want := `{"stdout":"` + b64(`argv=["sh" "-c" "echo --json"] cwd=/srv env=map[A:1 B:2] timeout=9`+"\n") + `"}` + "\n" +
-		`{"stdout":"` + b64("stdin=some input") + `"}` + "\n" +
-		`{"stderr":"` + b64("a warning\n") + `"}` + "\n" +
-		`{"exit_code":7}` + "\n"
-	if out != want {
-		t.Fatalf("exec --json stdout:\n%s\nwant:\n%s", out, want)
+	var stdout, stderr []byte
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	for _, l := range lines[:len(lines)-1] {
+		var v sbxapi.Line
+		if err := json.Unmarshal([]byte(l), &v); err != nil {
+			t.Fatal(err)
+		}
+		stdout, stderr = append(stdout, v.Stdout...), append(stderr, v.Stderr...)
+	}
+	if string(stdout) != "1 it's "+h.dir+"\nsome input" || string(stderr) != "a warning\n" || lines[len(lines)-1] != `{"exit_code":7}` {
+		t.Fatalf("exec --json stdout: %q %q %q", stdout, stderr, lines[len(lines)-1])
 	}
 	// Without --json, as it was: the bytes themselves.
-	out, errs, code = trajrl(t, "", append(append([]string{"exec"}, api...), "web", "--", "true")...)
-	if code != 7 || !strings.HasPrefix(out, `argv=["true"] cwd= env=map[] timeout=60`) || errs != "a warning\n" {
+	out, errs, code = trajrl(t, "", "exec", "web", "--", "sh", "-c", "echo out; echo a warning >&2; exit 7")
+	if code != 7 || out != "out\n" || errs != "a warning\n" {
 		t.Fatalf("exec: %d %q %q", code, out, errs)
 	}
 }
@@ -276,41 +233,39 @@ func TestExecJSON(t *testing.T) {
 // cp --json: {"direction", "path", "bytes"} on stdout, both ways; the
 // account for people on stderr.
 func TestCpJSON(t *testing.T) {
-	h := newHome(t, nil)
-	addr, pin := fakeAPI(t)
-	api := []string{"-pin", pin, "-connect", addr, "-host", "web-alice.sbx.example", "-i", h.keyFile}
+	h := newHome(t, newFakeEntry(t, echo))
+	fakeSSH(t)
 	local := filepath.Join(h.dir, "notes.txt")
 	os.WriteFile(local, []byte("twelve bytes"), 0o644)
-	out, errs, code := trajrl(t, "", append(append([]string{"cp"}, api...), "--json", local, "web:/root/notes.txt")...)
+	remote := filepath.Join(h.dir, "remote.txt")
+	out, errs, code := trajrl(t, "", "cp", "--json", local, "web:"+remote)
 	t.Logf("trajrl cp --json (in): %s", out)
-	if code != 0 || out != `{"direction":"in","path":"/root/notes.txt","bytes":12}`+"\n" || !strings.Contains(errs, "12 bytes") {
+	if b, _ := os.ReadFile(remote); code != 0 || out != `{"direction":"in","path":"`+remote+`","bytes":12}`+"\n" || !strings.Contains(errs, "12 bytes") || string(b) != "twelve bytes" {
 		t.Fatalf("cp in --json: %d %q %q", code, out, errs)
 	}
-	back := filepath.Join(h.dir, "motd")
-	out, _, code = trajrl(t, "", append(append([]string{"cp"}, api...), "web:/etc/motd", back, "--json")...)
+	back := filepath.Join(h.dir, "back")
+	out, _, code = trajrl(t, "", "cp", "web:"+remote, back, "--json")
 	t.Logf("trajrl cp --json (out): %s", out)
-	if b, _ := os.ReadFile(back); code != 0 || out != `{"direction":"out","path":"/etc/motd","bytes":15}`+"\n" || string(b) != "hello from web\n" {
+	if b, _ := os.ReadFile(back); code != 0 || out != `{"direction":"out","path":"`+remote+`","bytes":12}`+"\n" || string(b) != "twelve bytes" {
 		t.Fatalf("cp out --json: %d %q %q", code, out, b)
 	}
-	// The API's refusal: 1, the error object.
-	out, errs, code = trajrl(t, "", append(append([]string{"cp"}, api...), "web:/nothere", back, "--json")...)
-	if code != 1 || out != "" || errs != `{"error":"404 Not Found: no such file","code":1}`+"\n" {
+	// The sandbox's refusal: 1, the error object.
+	out, errs, code = trajrl(t, "", "cp", "web:"+h.dir+"/nothere", back, "--json")
+	if code != 1 || out != "" || !strings.HasPrefix(errs, `{"error":"web:`+h.dir+`/nothere: cat: `) || !strings.HasSuffix(errs, `No such file or directory","code":1}`+"\n") {
 		t.Fatalf("cp of no file: %d %q %q", code, out, errs)
 	}
 	// Stdout is the result: a file to stdout is refused.
-	if _, errs, code = trajrl(t, "", append(append([]string{"cp"}, api...), "--json", "web:/etc/motd", "-")...); code != 2 || !strings.Contains(errs, `"code":2`) {
+	if _, errs, code = trajrl(t, "", "cp", "--json", "web:"+remote, "-"); code != 2 || !strings.Contains(errs, `"code":2`) {
 		t.Fatalf("cp --json to stdout: %d %q", code, errs)
 	}
 }
 
-// The API not reached while the platform shows the sandbox waiting for
-// its owner's key: exit 3, and what to run.
+// The sandbox not reached while the platform shows it waiting for its
+// owner's key: exit 3, and what to run.
 func TestExecWaitsForKey(t *testing.T) {
-	e := bootEntry(t)
-	h := newHome(t, e)
-	_, pin := fakeAPI(t)
-	out, errs, code := trajrl(t, "", "exec", "-pin", pin, "-connect", "127.0.0.1:1", "-host", "web-alice.sbx.example", "-i", h.keyFile, "--json", "web", "--", "true")
-	if code != 3 || out != "" || !strings.Contains(lastLine(errs), `web waits for its owner's key: run trajrl unlock web)","code":3}`) {
+	newHome(t, bootEntry(t))
+	out, errs, code := trajrl(t, "", "exec", "--json", "web", "--", "true")
+	if code != 3 || out != "" || !strings.Contains(lastLine(errs), `web waits for its owner's key: run trajrl unlock web","code":3}`) {
 		t.Fatalf("exec of a sandbox waiting for its key: %d %q %q", code, out, errs)
 	}
 }

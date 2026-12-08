@@ -91,6 +91,28 @@ func RecordPin(path string, pin Pin) error {
 		}
 	}
 	ps.Sandboxes[key] = pin
+	return ps.write(path)
+}
+
+func ForgetPins(path, id string) ([]string, error) {
+	ps, err := LoadPins(path)
+	if err != nil || id == "" {
+		return nil, err
+	}
+	var gone []string
+	for k, p := range ps.Sandboxes {
+		if p.ID == id {
+			delete(ps.Sandboxes, k)
+			gone = append(gone, k)
+		}
+	}
+	if len(gone) == 0 {
+		return nil, nil
+	}
+	return gone, ps.write(path)
+}
+
+func (ps *Pins) write(path string) error {
 	b, err := json.MarshalIndent(ps, "", "  ")
 	if err != nil {
 		return err

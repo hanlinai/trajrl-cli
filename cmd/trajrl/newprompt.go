@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"embed"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -57,6 +60,14 @@ func newFirst(args []string) []string {
 	}
 	if err != nil {
 		os.Exit(failNext(clierr.Usage, "", "new's flags cannot be read as the platform would read them: %v", err))
+	}
+	if len(line.Entry("setup-script")) > 0 {
+		name := line.Name
+		if name == "" {
+			name = "NAME"
+		}
+		fix := prog + " new -setup-script FILE " + name
+		os.Exit(failNext(clierr.Usage, fix, "--setup-script among the platform's flags (after NAME) gets no script from %s and runs nothing: give it to %s, before NAME: %s", prog, prog, fix))
 	}
 	// -y, --yes and --gpu are taken out wherever they are: refused where
 	// Go's flag package would read one as the value of the flag before it.
@@ -179,8 +190,10 @@ against, and refuses.
 // carries, which it then offers (taken without asking without a terminal,
 // with --json or with -y/--yes). Without any, new could only fail after
 // the questions, so it stops here and says why (#259). With policies in the
-// directory, the carried ones missing from it by name are added only after
-// a yes in a terminal; otherwise a note says so and nothing is added.
+// directory, carried ones of an image revision and size it already holds a
+// published policy of (another machine model) are added without asking; the other
+// missing ones only after a yes in a terminal, otherwise a note says so and
+// nothing is added.
 func newPolicies(args []string, ask bool) {
 	if helpAsked(args) || len(newLine(args).Own("policy")) > 0 {
 		return
@@ -189,12 +202,34 @@ func newPolicies(args []string, ask bool) {
 }
 
 func adoptPolicies(cmd string, asJSON, ask bool) {
+	replaceRetracted()
 	files := publishedPolicies()
 	if have, _ := policies(); len(have) > 0 {
 		var missing []string
 		for _, f := range files {
 			if !slices.Contains(have, filepath.Join(policyDir(), publishedName(f))) {
 				missing = append(missing, f)
+			}
+		}
+		// The same image revision and size on another machine model, when the
+		// directory holds that revision's published policy of that size byte
+		// for byte, is the same image on other hardware: taken without
+		// asking, so that a sandbox the platform places on that hardware
+		// unlocks. A size or a revision the owner does not hold is still
+		// asked, so a "policy rm" stays removed.
+		var sameSize []string
+		missing = slices.DeleteFunc(missing, func(f string) bool {
+			if heldSize(files, f) {
+				sameSize = append(sameSize, f)
+				return true
+			}
+			return false
+		})
+		if len(sameSize) > 0 {
+			if err := addPublished(sameSize); err != nil {
+				fmt.Fprintf(os.Stderr, "note: the published launch policies for other hardware could not all be added: %v\n", err)
+			} else if !asJSON {
+				fmt.Fprintf(os.Stderr, "note: added %d published launch policies for other hardware of an image revision and size you already accept\n", len(sameSize))
 			}
 		}
 		switch {
@@ -296,6 +331,79 @@ func publishedPolicies() []string {
 	return files
 }
 
+// retracted are carried policies once released with a fault: by published name, the SHA-256 of the faulty bytes.
+// trajrl 0.6.3 and 0.6.4 carried rev17's hpe-proliant-dl320-gen12 policies named "small", "medium" and "large",
+// the names of rev17's generic ones, and a directory holding both refused every quote ("with several launch policies
+// each needs a name of its own").
+var retracted = map[string]string{
+	"rev17-hpe-proliant-dl320-gen12-small.json":  "5c0538dc3943811d0715e41a9181c8fe0cd37d91ace693cb9d512b37836cde42",
+	"rev17-hpe-proliant-dl320-gen12-medium.json": "fdfcd12885f77c45bb9d71308e3e41857ba5182f55a9c2f85e5ce7c9e0809f30",
+	"rev17-hpe-proliant-dl320-gen12-large.json":  "2b7adb93a9c67c07809697dae26cf74407c92d5a0d89ec5409456129721b915a",
+}
+
+// replaceRetracted puts the carried version in place of a retracted policy the directory holds byte for byte. A
+// file the owner changed is left as it is.
+func replaceRetracted() {
+	for _, f := range publishedPolicies() {
+		name := publishedName(f)
+		bad, ok := retracted[name]
+		if !ok {
+			continue
+		}
+		dst := filepath.Join(policyDir(), name)
+		got, err := os.ReadFile(dst)
+		if err != nil || fmt.Sprintf("%x", sha256.Sum256(got)) != bad {
+			continue
+		}
+		b, err := published.ReadFile(f)
+		if err == nil {
+			err = os.WriteFile(dst, b, 0o600)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "note: the retracted launch policy %s could not be replaced: %v\n", dst, err)
+		}
+	}
+}
+
+// publishedRevision is "rev<N>" of a carried policy's path.
+func publishedRevision(f string) string {
+	return strings.SplitN(strings.TrimPrefix(f, "policies/"), "/", 2)[0]
+}
+
+// heldSize says whether the policy directory holds, under its published
+// name and byte for byte, a carried policy of f's image revision and size
+// for another machine model.
+func heldSize(carried []string, f string) bool {
+	rev, size := publishedRevision(f), path.Base(f)
+	for _, c := range carried {
+		if c == f || publishedRevision(c) != rev || path.Base(c) != size {
+			continue
+		}
+		want, err := published.ReadFile(c)
+		if err != nil {
+			continue
+		}
+		if got, err := os.ReadFile(filepath.Join(policyDir(), publishedName(c))); err == nil && bytes.Equal(got, want) {
+			return true
+		}
+	}
+	for c, sum := range superseded {
+		if publishedRevision(c) != rev || path.Base(c) != size {
+			continue
+		}
+		if got, err := os.ReadFile(filepath.Join(policyDir(), publishedName(c))); err == nil && fmt.Sprintf("%x", sha256.Sum256(got)) == sum {
+			return true
+		}
+	}
+	return false
+}
+
+var superseded = map[string]string{
+	"policies/rev17/generic/small.json":  "80ee8707e52bbcada5ca643d2d9a6392809d6cd42e042f585861821725cd804a",
+	"policies/rev17/generic/medium.json": "21075e9205a7a7039ad04edf3ed0ac54707396e197a3e53e0f6268bdca2dee87",
+	"policies/rev17/generic/large.json":  "1e3de67186ae1d1fce32d1336438883181df66bf992a81fd219a834b31d4b182",
+}
+
 func publishedName(f string) string {
 	return strings.ReplaceAll(strings.TrimPrefix(f, "policies/"), "/", "-")
 }
@@ -395,6 +503,9 @@ func givenFlag(args []string, name string) bool {
 // flagValue is the value of -name VALUE or -name=VALUE among args.
 func flagValue(args []string, name string) string {
 	for i, a := range args[1:] {
+		if a == "--" {
+			break
+		}
 		f, v, has := strings.Cut(a, "=")
 		if f != "-"+name && f != "--"+name {
 			continue
@@ -407,6 +518,18 @@ func flagValue(args []string, name string) string {
 		}
 	}
 	return ""
+}
+
+func keyFileMissing(args []string) bool {
+	for i, a := range args {
+		if a == "--" {
+			return false
+		}
+		if (a == "-i" || a == "--i") && (i+1 == len(args) || args[i+1] == "--") {
+			return true
+		}
+	}
+	return false
 }
 
 func helpAsked(args []string) bool {

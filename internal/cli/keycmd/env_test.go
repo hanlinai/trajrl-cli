@@ -51,13 +51,13 @@ chmod 700 /var/lib/tdx-sandbox/setup.owner
 exec /var/lib/tdx-sandbox/setup.owner
 # sbxkey -env: end of prelude
 ` + script
-	if got := withEnv(pairs, script); got != wantAll {
+	if got := withEnv("", pairs, script); got != wantAll {
 		t.Fatalf("prelude and script:\n%s\nwant:\n%s", got, wantAll)
 	}
-	if got := withEnv(nil, script); got != script {
+	if got := withEnv("", nil, script); got != script {
 		t.Fatalf("no -env changed the script: %q", got)
 	}
-	if got := withEnv(nil, ""); got != "" {
+	if got := withEnv("", nil, ""); got != "" {
 		t.Fatalf("no -env and no script gave %q", got)
 	}
 }
@@ -70,7 +70,7 @@ func TestEnvPreludeBashSyntax(t *testing.T) {
 	pairs := mustParseEnv(t, "FOO=bar baz", "_B2=it's a=b #1 ;&|<>(){}*?~!%", "EMPTY=")
 	for name, text := range map[string]string{
 		"prelude":            envPrelude(pairs),
-		"prelude and script": withEnv(pairs, "#!/bin/sh\necho hi\n"),
+		"prelude and script": withEnv("", pairs, "#!/bin/sh\necho hi\n"),
 	} {
 		f := filepath.Join(t.TempDir(), "setup")
 		if err := os.WriteFile(f, []byte(text), 0o600); err != nil {
@@ -130,7 +130,7 @@ func TestEnvPreludeRuns(t *testing.T) {
 	}
 	pairs := mustParseEnv(t, "FOO=bar baz", "TOKEN=s3cr3t")
 	owner := "#!/bin/bash\n# the owner's own script, in bash\necho \"owner ran as $0 with ${BASH_VERSION:+bash}, FOO=$FOO\"\n"
-	text := withEnv(pairs, owner)
+	text := withEnv("", pairs, owner)
 	text = strings.ReplaceAll(text, "/etc/", root+"/etc/")
 	text = strings.ReplaceAll(text, "/var/lib/tdx-sandbox/", root+"/var/lib/tdx-sandbox/")
 	setup := filepath.Join(root, "var/lib/tdx-sandbox/setup.ran")
@@ -191,7 +191,7 @@ func TestEnvRefused(t *testing.T) {
 		if strings.Contains(err.Error(), secret) {
 			t.Errorf("%s: the error shows the value: %v", name, err)
 		}
-		if _, err := setupWithEnv(args, "", proto.MaxSetupScript); err == nil {
+		if _, err := setupWithEnv("", args, "", proto.MaxSetupScript); err == nil {
 			t.Errorf("%s: setupWithEnv accepted", name)
 		}
 	}
@@ -208,21 +208,21 @@ func TestEnvSizeLimitCountsPrelude(t *testing.T) {
 	if len(script) != proto.MaxSetupScript {
 		t.Fatal(len(script))
 	}
-	if s, err := setupWithEnv(nil, script, proto.MaxSetupScript); err != nil || s != script {
+	if s, err := setupWithEnv("", nil, script, proto.MaxSetupScript); err != nil || s != script {
 		t.Fatalf("a script of exactly %d bytes without -env: %v", proto.MaxSetupScript, err)
 	}
-	_, err := setupWithEnv([]string{"FOO=s3cr3t"}, script, proto.MaxSetupScript)
+	_, err := setupWithEnv("", []string{"FOO=s3cr3t"}, script, proto.MaxSetupScript)
 	if err == nil || !strings.Contains(err.Error(), "-env prelude") {
 		t.Fatalf("prelude and a %d-byte script: %v", proto.MaxSetupScript, err)
 	}
 	if strings.Contains(err.Error(), "s3cr3t") {
 		t.Fatalf("the error shows the value: %v", err)
 	}
-	if _, err := setupWithEnv(nil, script+"x", proto.MaxSetupScript); err == nil {
+	if _, err := setupWithEnv("", nil, script+"x", proto.MaxSetupScript); err == nil {
 		t.Fatal("a script over the limit was accepted")
 	}
 	small := "#!/bin/sh\ntrue\n"
-	if s, err := setupWithEnv([]string{"FOO=s3cr3t"}, small, proto.MaxSetupScript); err != nil || !strings.HasSuffix(s, envEndMarker+"\n"+small) {
+	if s, err := setupWithEnv("", []string{"FOO=s3cr3t"}, small, proto.MaxSetupScript); err != nil || !strings.HasSuffix(s, envEndMarker+"\n"+small) {
 		t.Fatalf("prelude and a small script: %v", err)
 	}
 }
