@@ -19,7 +19,7 @@ var entryFlags = map[string]bool{
 	"json": true, "disk": false, "yes": true, "timeout": false, "size": false, "image": false,
 	"setup-script": false, "label": false, "exp": false, "cmds": false, "range": false,
 	"wait": true, "no-wait": true, "name": false, "l": true, "log": true, "lines": false,
-	"direct": true, "tag": false, "rm": true, "gpu-confirmed": true,
+	"direct": true, "tag": false, "rm": true, "gpu-confirmed": true, "to-restart": true,
 }
 
 // seenFlag keeps every value a flag is given, in order.

@@ -124,6 +124,8 @@ func die(err error) {
 	var n *nextErr
 	if errors.As(err, &n) {
 		next = n.next
+	} else if strings.Contains(err.Error(), "billing topup AMOUNT") {
+		next = ownerkey.Command("billing topup AMOUNT")
 	}
 	clierr.WriteNext(os.Stderr, ownerkey.Tool, asJSON, code, err.Error(), next)
 	os.Exit(code)
@@ -893,7 +895,14 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 	}
 	if options.Restart {
 		fmt.Fprintf(os.Stderr, "Stopping %s...\n", name)
-		if _, err := ownerkey.RunEntry(entry, []string{"stop", name}); err != nil {
+		// --to-restart: the platform stops nothing it would then refuse to
+		// start for the balance (#377). A platform from before it does not
+		// know the flag, and has no such rule: a plain stop there.
+		_, err := ownerkey.RunEntry(entry, []string{"stop", "--to-restart", name})
+		if err != nil && strings.Contains(err.Error(), "flag provided but not defined: -to-restart") {
+			_, err = ownerkey.RunEntry(entry, []string{"stop", name})
+		}
+		if err != nil {
 			return err
 		}
 	}

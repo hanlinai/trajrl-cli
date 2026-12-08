@@ -30,7 +30,7 @@ import (
 )
 
 // version is trajrl's version, set here in the source (no -X at build).
-const version = "0.6.6"
+const version = "0.6.7"
 
 const prog = "trajrl"
 
