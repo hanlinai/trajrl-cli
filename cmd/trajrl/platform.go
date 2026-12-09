@@ -40,7 +40,7 @@ var Platform = []struct {
 	}},
 	{"Copies of a disk", []PlatformCommand{
 		{Words: "snapshot", Usage: "new NAME | ls NAME | restore NAME ID --yes | rm NAME ID", Help: "copies of a stopped sandbox's disk, kept on its host"},
-		{Words: "backup", Usage: "new NAME | ls NAME | status NAME | restore NAME [ID] --yes", Help: "copies in a store apart from the hosts, every 15 minutes while NAME runs (trajrl backup export downloads one)"},
+		{Words: "backup", Usage: "new NAME | ls NAME | status NAME | restore NAME [ID] --yes", Help: "copies in a store apart from the hosts: new makes one, status says whether another is scheduled (trajrl backup export downloads one)"},
 	}},
 	{"Network and sharing", []PlatformCommand{
 		{Words: "share", Usage: "set-public NAME | set-private NAME", Help: "carry web traffic for NAME's host names to it, or not"},

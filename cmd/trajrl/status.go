@@ -98,7 +98,7 @@ func statusCmd(args []string) int {
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "NAME\tSTATE\tSIZE\tNEEDS YOU\tVERIFIED\tURL")
-	var next []string
+	var next, later []string
 	for _, s := range st.Sandboxes {
 		need, ver := "", "no"
 		if s.WaitingForKey {
@@ -111,11 +111,14 @@ func statusCmd(args []string) int {
 			}
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", s.Name, s.State, s.Size, need, ver, s.URL)
-		if s.Next != "" {
+		if s.WaitingForKey {
 			next = append(next, s.Next)
+		} else if s.Next != "" {
+			later = append(later, s.Next)
 		}
 	}
 	w.Flush()
+	next = append(next, later...)
 	if len(next) > 0 {
 		fmt.Println("\nNext:")
 		for _, n := range next {
@@ -214,6 +217,11 @@ func withSetup(st tui.Status) tui.Status {
 		st.Setup = append(st.Setup, tui.Step{Name: ch.Name, Status: ch.Status, Message: ch.Message, Next: next})
 		if st.Next == "" {
 			st.Next = next
+		}
+	}
+	for _, s := range st.Sandboxes {
+		if st.Next == "" && s.WaitingForKey {
+			st.Next = s.Next
 		}
 	}
 	for _, s := range st.Sandboxes {

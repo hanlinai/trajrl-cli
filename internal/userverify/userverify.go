@@ -346,6 +346,8 @@ func (id *Identity) wrap(s ssh.Signer) ssh.Signer {
 	return a
 }
 
+var ErrNoSandbox = errors.New("you have no sandbox")
+
 // Check does the whole thing. An error means the sandbox was not verified;
 // it says which step failed.
 func Check(ctx context.Context, t Target, v Verifier) (*Report, error) {
@@ -363,6 +365,9 @@ func Check(ctx context.Context, t Target, v Verifier) (*Report, error) {
 		// from here on, and the quote has to agree with it.
 		out, errs, err := run(entry, "show "+t.Name+" --json")
 		if err != nil {
+			if strings.HasSuffix(strings.TrimSpace(errs), ": not found") {
+				return nil, fmt.Errorf("%w named %s", ErrNoSandbox, t.Name)
+			}
 			return nil, fmt.Errorf("show %s: %v %s", t.Name, err, errs)
 		}
 		var told struct {

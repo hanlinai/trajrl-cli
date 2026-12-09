@@ -378,7 +378,7 @@ func defineFlags(fs *flag.FlagSet, o *opts, cmd string, boot, jsonFlag bool) (pa
 		fs.StringVar(&o.keyFile, "i", "", "your SSH private key file (default: your SSH agent)")
 		fs.Var(&o.policies, "policy", "a launch policy you accept (JSON); several may be given, one must match in full")
 		fs.StringVar(&o.authorizedKeys, "authorized-keys", "", "authorized_keys for root at the first boot (default: the key used for the entry point)")
-		fs.StringVar(&o.setupScript, "setup-script", "", "a script run once after the first boot")
+		fs.StringVar(&o.setupScript, "setup-script", "", "a script run once after the first boot (- reads it from standard input)")
 		fs.StringVar(&o.image, "image", "", "the sandbox's own image, REGISTRY/REPO@sha256:... (by digest; pulled and checked by the TD at its first boot)")
 		fs.StringVar(&o.registryAuth, "registry-auth", "", "a file holding USER:PASSWORD for the image's registry (sent to the TD with the first boot only)")
 		fs.Var(&o.env, "env", "KEY=VALUE, set at the first boot for login shells (/etc/environment) and services (systemd DefaultEnvironment); repeatable")
@@ -772,6 +772,15 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 			return err
 		}
 		script = s
+	} else if o.setupScript == "-" {
+		if isTerminal() {
+			return errors.New("-setup-script - reads the script from standard input, which is a terminal here: pipe the script in, or give -setup-script FILE")
+		}
+		b, err := io.ReadAll(io.LimitReader(stdin, proto.MaxSetupScript+1))
+		if err != nil {
+			return err
+		}
+		script = string(b)
 	} else if o.setupScript != "" {
 		b, err := os.ReadFile(o.setupScript)
 		if err != nil {
@@ -906,6 +915,15 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 			return err
 		}
 	}
+	if !isNew && !options.Restart {
+		if v, hostKey := takesLogins(entry, st, name); v != nil {
+			fmt.Printf("%s is running already and takes SSH logins: nothing to unlock, nothing was sent.\n", name)
+			if asJSON {
+				writeBootJSON(jsonOut, bootResultOf(name, &v.State, &ownerkey.Outcome{}, hostKey))
+			}
+			return nil
+		}
+	}
 	// A recovered copy's notice is read and confirmed first (recovered.go).
 	rc := recoveredCheck{accept: o.acceptRecovered, tty: isTerminal(), ask: readLine, errw: os.Stderr}
 	conn, sbID, view, err := openUnlock(entry, name, isNew, rc, o.wait)
@@ -932,7 +950,16 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 	report(name, res, err, o)
 	var final *sandboxView
 	if err == nil && !(isNew && noWait(entryArgs)) {
-		final, err = awaitRunning(entry, name, o.wait, os.Stderr)
+		hostKey, image := res.HostKey, o.image
+		if r := st.ByName(name); r != nil {
+			if r.SSHHostKey != "" {
+				hostKey = r.SSHHostKey
+			}
+			if image == "" {
+				image = r.Image
+			}
+		}
+		final, err = awaitRunning(entry, name, hostKey, image, o.wait, os.Stderr)
 	}
 	if err == nil && res.Mode == proto.ModeTDX {
 		// The quote at unlock is taken before the TD commits RTMR3 to the
@@ -956,32 +983,80 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 	return err
 }
 
+func takesLogins(entry *ssh.Client, st *ownerkey.State, name string) (*sandboxView, string) {
+	v, err := showSandbox(entry, name)
+	if err != nil || v.State != "running" {
+		return nil, ""
+	}
+	hostKey := ""
+	if r := st.ByName(name); r != nil {
+		hostKey = r.SSHHostKey
+	}
+	for try := 1; ; try++ {
+		err := sshHandshake(entry, name, hostKey, 10*time.Second)
+		if err == nil {
+			return v, hostKey
+		}
+		if errors.Is(err, errSSHHostKeyMismatch) || try == 4 {
+			return nil, ""
+		}
+		time.Sleep(time.Duration(try) * 2 * time.Second)
+	}
+}
+
 func noWait(entryArgs []string) bool {
 	return slices.Contains(entryArgs, "--no-wait") || slices.Contains(entryArgs, "-no-wait")
 }
 
-func awaitRunning(entry *ssh.Client, name string, wait time.Duration, errw io.Writer) (*sandboxView, error) {
+const sshLoginGrace = time.Minute
+
+func awaitRunning(entry *ssh.Client, name, hostKey, image string, wait time.Duration, errw io.Writer) (*sandboxView, error) {
 	fmt.Fprintf(errw, "Waiting for %s to take SSH logins (up to %v)...\n", name, wait)
 	began := time.Now()
 	state := "unknown"
+	var running time.Time
+	var refused error
 	for end := began.Add(wait); ; {
 		v, err := showSandbox(entry, name)
 		if err == nil {
 			state = v.State
 			switch v.State {
 			case "running":
-				fmt.Fprintf(errw, "%s takes SSH logins now (after %v).\n", name, time.Since(began).Round(time.Second))
-				return v, nil
+				if running.IsZero() {
+					running = time.Now()
+				}
+				refused = sshHandshake(entry, name, hostKey, 20*time.Second)
+				if refused == nil {
+					fmt.Fprintf(errw, "%s takes SSH logins now (after %v).\n", name, time.Since(began).Round(time.Second))
+					return v, nil
+				}
+				if errors.Is(refused, errSSHHostKeyMismatch) {
+					return v, fmt.Errorf("%s was unlocked and is running, but %v", name, refused)
+				}
+				if time.Since(running) > sshLoginGrace {
+					return v, notTakingLogins(name, image, time.Since(running), refused)
+				}
 			case "starting", "unknown":
 			default:
 				return v, fmt.Errorf("%s was unlocked, but is %s: %s", name, v.State, v.Reason)
 			}
 		}
 		if time.Now().After(end) {
+			if refused != nil {
+				return nil, notTakingLogins(name, image, time.Since(running), refused)
+			}
 			return nil, fmt.Errorf("%s was unlocked, but did not take SSH logins within %v (it is %s)", name, wait, state)
 		}
 		time.Sleep(time.Second)
 	}
+}
+
+func notTakingLogins(name, image string, d time.Duration, last error) error {
+	msg := fmt.Sprintf("%s was unlocked and is running, but for %v no SSH handshake with it succeeded (last: %v): it does not take SSH logins", name, d.Round(time.Second), last)
+	if image != "" {
+		msg += fmt.Sprintf(".\n  It was made with --image %s. An image whose C library is older than the base's (Ubuntu 26.04, glibc 2.43) hides the libraries the base's sshd needs, and sshd cannot start a session; see \"What shows through from the base\" in https://github.com/hanlinai/trajrl-api/blob/main/docs/user-images.md", image)
+	}
+	return errors.New(msg)
 }
 
 // verifyLine is the command that checks the running sandbox name with the

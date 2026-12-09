@@ -1,10 +1,13 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
+	"github.com/hanlinai/trajrl-cli/internal/ownerkey"
 	"github.com/hanlinai/trajrl-cli/internal/userverify"
 )
 
@@ -41,11 +44,23 @@ func proxy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return say("%v", err)
 	}
 	defer entry.Close()
-	if err := userverify.Proxy(entry, args[1], args[2], stdin, stdout); err != nil {
+	for try := 1; ; try++ {
+		err = userverify.Proxy(entry, args[1], args[2], stdin, stdout)
+		if !errors.Is(err, userverify.ErrClosedEarly) || try == earlyTries {
+			break
+		}
+		earlyPause(try)
+	}
+	if err != nil {
+		if name, ok := strings.CutSuffix(args[1], "."+c.Domain); ok && errors.Is(err, userverify.ErrNotCarried) && c.Domain != "" && ownerkey.ValidName(name) && os.Getenv(proxyQuiet) == "" {
+			err = nextStep(c, name, err)
+		}
 		return say("%v", err)
 	}
 	return 0
 }
+
+const proxyQuiet = "TRAJRL_PROXY_QUIET"
 
 // proxyUsage is proxy's usage, as the command table has it.
 const proxyUsage = "HOST PORT"

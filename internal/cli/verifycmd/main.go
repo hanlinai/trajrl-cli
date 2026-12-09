@@ -367,6 +367,9 @@ func MainWith(args []string, opt Options) {
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 	rep, err := userverify.Check(ctx, t, v)
+	if errors.Is(err, userverify.ErrNoSandbox) && prog != "sbxverify" {
+		err = fmt.Errorf("%v: %s ls lists yours", err, prog)
+	}
 	// With -json the one object goes to stdout, and the account for people
 	// to stderr.
 	out := io.Writer(os.Stdout)

@@ -1,6 +1,8 @@
 package userverify
 
 import (
+	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -61,6 +63,10 @@ func sshClientVersion() string {
 	return clientVersion
 }
 
+var ErrClosedEarly = errors.New("closed before SSH began")
+
+var ErrNotCarried = errors.New("the entry point did not carry")
+
 // Proxy carries one connection for ssh's ProxyCommand ("trajrl proxy %h
 // %p"): a direct-tcpip channel through the entry point to host:port (the
 // entry point takes NAME.DOMAIN, NAME, or NAME-OWNER for a sandbox shared
@@ -79,11 +85,26 @@ func Proxy(entry *ssh.Client, host, port string, in io.Reader, out io.Writer) er
 	if err != nil {
 		var oc *ssh.OpenChannelError
 		if errors.As(err, &oc) {
-			return fmt.Errorf("the entry point did not carry %s:%s: %s", host, port, oc.Message)
+			return fmt.Errorf("%w %s:%s: %s", ErrNotCarried, host, port, oc.Message)
 		}
 		return fmt.Errorf("the entry point did not carry %s:%s: %w", host, port, err)
 	}
 	defer conn.Close()
+	r := bufio.NewReader(conn)
+	var hello, line []byte
+	for !bytes.HasPrefix(line, []byte("SSH-")) {
+		line, err = r.ReadBytes('\n')
+		hello = append(hello, line...)
+		if err != nil {
+			if s := strings.TrimSpace(string(hello)); s != "" {
+				return fmt.Errorf("%s:%s: %w (it said %q)", host, port, ErrClosedEarly, s)
+			}
+			return fmt.Errorf("%s:%s: %w", host, port, ErrClosedEarly)
+		}
+	}
+	if _, err := out.Write(hello); err != nil {
+		return err
+	}
 	up := make(chan error, 1)
 	go func() {
 		_, err := io.Copy(conn, in)
@@ -94,7 +115,7 @@ func Proxy(entry *ssh.Client, host, port string, in io.Reader, out io.Writer) er
 		}
 		up <- err
 	}()
-	_, err = io.Copy(out, conn)
+	_, err = io.Copy(out, r)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}

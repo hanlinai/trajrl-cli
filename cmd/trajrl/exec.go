@@ -106,6 +106,9 @@ func nextStep(c *config, name string, cause error) error {
 	out, said, err := entryOutputWithin(c, 15*time.Second, "show", name, "--json")
 	if err != nil {
 		if err != errNoAnswer && strings.Contains(strings.ToLower(said), "not found") {
+			if _, shared := sharedHostKey(c, name); shared {
+				return fmt.Errorf("%s is a sandbox shared with you, and the entry point did not carry the connection: it may be stopped, or no longer shared with you; ask its owner", name)
+			}
 			return fmt.Errorf("sandbox %q: not found in your account: %s ls lists yours", name, prog)
 		}
 		return cause
@@ -137,6 +140,7 @@ func inSandbox(ctx context.Context, c *config, name, script string, stdin io.Rea
 	}
 	log.Close()
 	defer os.Remove(log.Name())
+	os.Setenv(proxyQuiet, "1")
 	code, err := sandboxSSHContext(ctx, c, name, []string{"-E", log.Name(), "-T"}, []string{script}, stdin, stdout, stderr)
 	if err != nil {
 		if c.Domain == "" {
@@ -203,10 +207,7 @@ func execCmd(args []string) int {
 	if len(pos) != 1 || len(argv) == 0 {
 		return fail(clierr.Usage, "%s", execUsage)
 	}
-	if *timeout == 0 {
-		*timeout = 60
-	}
-	if *timeout < 0 || *timeout > sbxapi.MaxTimeout {
+	if *timeout < 1 || *timeout > sbxapi.MaxTimeout {
 		return fail(clierr.Usage, "-timeout must be between 1 and %d", sbxapi.MaxTimeout)
 	}
 	name := pos[0]
@@ -256,7 +257,10 @@ func execCmd(args []string) int {
 	}
 	var timedOut string
 	if code == 137 && time.Since(t0) >= limit {
-		timedOut = fmt.Sprintf("timed out after %s; the process group was killed", limit)
+		timedOut = fmt.Sprintf("timed out after %s; the process group was killed. For longer, give -timeout N (at most %d) or run it with %s ssh %s -- COMMAND", limit, sbxapi.MaxTimeout, prog, name)
+		if *timeout == sbxapi.MaxTimeout {
+			timedOut = fmt.Sprintf("timed out after %s, the most -timeout allows; the process group was killed. For longer, run it with %s ssh %s -- COMMAND", limit, prog, name)
+		}
 	}
 	if lines != nil {
 		if timedOut != "" {

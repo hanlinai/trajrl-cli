@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import math
 import os
 from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
@@ -200,7 +201,7 @@ class Sandbox:
                 raise ValueError(f"not an environment variable's name: {k!r}")
             args += [_EXEC_ENV, f"{k}={v}"]
         if timeout is not None:
-            args += [_EXEC_TIMEOUT, str(int(timeout))]
+            args += [_EXEC_TIMEOUT, str(max(1, math.ceil(timeout)))]
         data: Optional[bytes] = None
         if stdin is not None:
             data = stdin.encode("utf-8") if isinstance(stdin, str) else bytes(stdin)

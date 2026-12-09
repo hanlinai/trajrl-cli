@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -90,7 +91,10 @@ func standInSandbox(t *testing.T) (addr, hostKey string) {
 func TestProxyWithOpenSSH(t *testing.T) {
 	needPrograms(t, "ssh")
 	sandboxAddr, sandboxKey := standInSandbox(t)
-	e := newFakeEntry(t, nil)
+	e := newFakeEntry(t, func(cmd string, _ io.Reader, out, _ io.Writer) int {
+		fmt.Fprintln(out, `{"state":"stopped"}`)
+		return 0
+	})
 	e.forward = func(host string, port uint32) (net.Conn, error) {
 		if host != "web.sbx.example" || port != 22 {
 			return nil, errors.New("only to port 22 of a running sandbox of yours, by its name")
@@ -135,7 +139,7 @@ func TestProxyWithOpenSSH(t *testing.T) {
 	}
 	// A name the entry point does not carry: ssh fails, with trajrl's
 	// reason on stderr.
-	if _, errs, err := login("nosuch.sbx.example", "true"); err == nil || !strings.Contains(errs, "trajrl proxy: the entry point did not carry nosuch.sbx.example:22: only to port 22") {
+	if _, errs, err := login("nosuch.sbx.example", "true"); err == nil || !strings.Contains(errs, "trajrl proxy: nosuch is stopped: run trajrl start nosuch") {
 		t.Errorf("ssh to a sandbox the entry point does not carry: %v\n%s", err, errs)
 	}
 	// Another host key at that name: ssh refuses, as without trajrl.
@@ -150,7 +154,10 @@ func TestProxyWithOpenSSH(t *testing.T) {
 // nothing is asked.
 func TestProxyStdoutIsTheConnection(t *testing.T) {
 	sandboxAddr, _ := standInSandbox(t)
-	e := newFakeEntry(t, nil)
+	e := newFakeEntry(t, func(cmd string, _ io.Reader, out, _ io.Writer) int {
+		fmt.Fprintln(out, `{"state":"stopped"}`)
+		return 0
+	})
 	e.forward = func(host string, port uint32) (net.Conn, error) {
 		if host != "web.sbx.example" {
 			return nil, errors.New("only to port 22 of a running sandbox of yours, by its name")
@@ -173,7 +180,7 @@ func TestProxyStdoutIsTheConnection(t *testing.T) {
 		{[]string{"proxy"}, 2, "usage: trajrl proxy HOST PORT"},
 		{[]string{"proxy", "web.sbx.example"}, 2, "usage: trajrl proxy HOST PORT"},
 		{[]string{"proxy", "web.sbx.example", "ssh"}, 255, `trajrl proxy: "ssh" is not a port`},
-		{[]string{"proxy", "nosuch.sbx.example", "22"}, 255, "trajrl proxy: the entry point did not carry nosuch.sbx.example:22: only to port 22 of a running sandbox of yours"},
+		{[]string{"proxy", "nosuch.sbx.example", "22"}, 255, "trajrl proxy: nosuch is stopped: run trajrl start nosuch"},
 	} {
 		out, errs, code := trajrl(t, "", c.args...)
 		if code != c.code || out != "" || !strings.Contains(errs, c.said) {

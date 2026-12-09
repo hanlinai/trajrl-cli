@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"text/tabwriter"
 	"time"
 
@@ -58,6 +59,8 @@ func hasFlag(args []string, name string) bool {
 // keyProbeTimeout bounds each ssh to a sandbox of keys status and sync
 // --all: a sandbox that does not answer is reported, not waited for.
 const keyProbeTimeout = 15 * time.Second
+
+const keyProbeConcurrency = 6
 
 // sandboxKeys is one sandbox in keys status and keys sync --all.
 type sandboxKeys struct {
@@ -182,13 +185,28 @@ func keysStatusCmd(args []string) int {
 	}
 	rep := keyStatusReport{Account: latest.Account, LatestSeq: latest.Statement.Seq, Signed: latest.Signed != "", Sandboxes: []sandboxKeys{}}
 	behind := 0
-	for _, s := range list {
+	seqs := make([]uint64, len(list))
+	errs := make([]error, len(list))
+	slots := make(chan struct{}, keyProbeConcurrency)
+	var wg sync.WaitGroup
+	for i, s := range list {
+		if s.State != "running" {
+			continue
+		}
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			seqs[i], errs[i] = appliedSeq(c, s.Name)
+		})
+	}
+	wg.Wait()
+	for i, s := range list {
 		if s.State != "running" {
 			rep.Sandboxes = append(rep.Sandboxes, notRunning(s, rep.LatestSeq))
 			continue
 		}
 		r := sandboxKeys{Name: s.Name, ID: s.ID, State: s.State}
-		seq, err := appliedSeq(c, s.Name)
+		seq, err := seqs[i], errs[i]
 		switch {
 		case err != nil:
 			r.Result, r.Detail = "not asked", err.Error()

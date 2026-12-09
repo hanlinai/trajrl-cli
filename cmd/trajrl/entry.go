@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
+	"net"
 	"os"
 	"strings"
 	"sync"
@@ -19,6 +21,23 @@ import (
 // dialEntry logs in to the configured entry point, its key pinned, with
 // the configured SSH key or the SSH agent.
 func dialEntry(c *config) (*ssh.Client, error) {
+	for try := 1; ; try++ {
+		client, err := dialEntryOnce(c)
+		var op *net.OpError
+		if err == nil || try == earlyTries || !errors.Is(err, io.EOF) && !(errors.As(err, &op) && op.Op == "read" && !op.Timeout()) {
+			return client, err
+		}
+		earlyPause(try)
+	}
+}
+
+const earlyTries = 5
+
+func earlyPause(try int) {
+	time.Sleep(time.Duration(rand.Int64N(int64(200 * time.Millisecond << try))))
+}
+
+func dialEntryOnce(c *config) (*ssh.Client, error) {
 	if c.Entry == "" || c.EntryKey == "" {
 		_, err := loadConfig()
 		if err == nil {

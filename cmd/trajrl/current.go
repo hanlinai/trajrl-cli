@@ -100,7 +100,7 @@ func sandboxNames() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	out, _, err := entryOutputWithin(c, 10*time.Second, "ls", "--json")
+	out, _, err := entryOutputWithin(c, 30*time.Second, "ls", "--json")
 	if err != nil {
 		return nil, err
 	}
