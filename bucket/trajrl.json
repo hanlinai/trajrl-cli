@@ -1,19 +1,19 @@
 {
-    "version": "0.6.8",
+    "version": "0.6.9",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/hanlinai/trajrl-cli/releases/download/v0.6.8/trajrl_0.6.8_windows_amd64.zip",
+            "url": "https://github.com/hanlinai/trajrl-cli/releases/download/v0.6.9/trajrl_0.6.9_windows_amd64.zip",
             "bin": [
                 "trajrl.exe"
             ],
-            "hash": "b0cafe76f6394f2f92fa0409620755dbaf2b109dd08fdd1270a3675a70c0d699"
+            "hash": "d6c604202a3447d690f2568b28a50c238c215b287c4272bc8c3f783a581b1b74"
         },
         "arm64": {
-            "url": "https://github.com/hanlinai/trajrl-cli/releases/download/v0.6.8/trajrl_0.6.8_windows_arm64.zip",
+            "url": "https://github.com/hanlinai/trajrl-cli/releases/download/v0.6.9/trajrl_0.6.9_windows_arm64.zip",
             "bin": [
                 "trajrl.exe"
             ],
-            "hash": "f1a5c295767c2fb00419f62185bf0ead2bd360096c05df32a2b71957f96a8c23"
+            "hash": "5f2b4306a807e04bbfc576c7798401265538eeed287313d45a0be3d9698b934d"
         }
     },
     "homepage": "https://github.com/hanlinai/trajrl-cli",
