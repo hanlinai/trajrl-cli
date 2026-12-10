@@ -85,7 +85,7 @@ func onboardCmd(args []string) int {
 		if !show(key, keyText) {
 			return false
 		}
-		chs, _ := checkEntry(c, key.Status == "ok", sign.Status == "ok")
+		chs, _, _ := checkEntry(c, key.Status == "ok", sign.Status == "ok")
 		entry := stepOf(chs[0])
 		entryText := "Connected to the platform (" + c.Entry + ")"
 		if entry.Status != "ok" {

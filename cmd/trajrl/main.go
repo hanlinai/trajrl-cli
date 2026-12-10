@@ -30,7 +30,7 @@ import (
 )
 
 // version is trajrl's version, set here in the source (no -X at build).
-const version = "0.6.8"
+const version = "0.6.9"
 
 const prog = "trajrl"
 
@@ -102,6 +102,17 @@ func run(args []string) int {
 		// otherwise reach the entry point as that command line, past
 		// trajrl's own checks (a GPU rental's confirmation among them).
 		return fail(clierr.Usage, "%q is one quoted word, not a command; run it without the quotes: %s %s", args[0], prog, args[0])
+	}
+	if w := args; len(w) > 1 {
+		if w[0] == "entry" {
+			w = w[1:]
+		}
+		switch {
+		case w[0] == "stop" || w[0] == "restart" || w[0] == "rm" || w[0] == "rename":
+			closeShared(w[1:])
+		case (w[0] == "snapshot" || w[0] == "backup") && len(w) > 2 && w[1] == "restore":
+			closeShared(w[2:])
+		}
 	}
 	h := handlers[args[0]]
 	if h == nil {

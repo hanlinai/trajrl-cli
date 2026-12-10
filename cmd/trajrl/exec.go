@@ -141,7 +141,9 @@ func inSandbox(ctx context.Context, c *config, name, script string, stdin io.Rea
 	log.Close()
 	defer os.Remove(log.Name())
 	os.Setenv(proxyQuiet, "1")
-	code, err := sandboxSSHContext(ctx, c, name, []string{"-E", log.Name(), "-T"}, []string{script}, stdin, stdout, stderr)
+	os.Setenv(proxyLog, log.Name())
+	var mux string
+	code, err := sandboxSSHContext(ctx, c, name, &mux, []string{"-E", log.Name(), "-T"}, []string{script}, stdin, stdout, stderr)
 	if err != nil {
 		if c.Domain == "" {
 			return 0, err
@@ -152,8 +154,21 @@ func inSandbox(ctx context.Context, c *config, name, script string, stdin io.Rea
 		return 0, clierr.With(clierr.Transport, ctx.Err())
 	}
 	if code == 255 {
-		if b, _ := os.ReadFile(log.Name()); len(bytes.TrimSpace(b)) > 0 {
-			err := nextStep(c, name, fmt.Errorf("ssh to %s%s", name, said(string(b))))
+		b, _ := os.ReadFile(log.Name())
+		var msg string
+		for _, l := range strings.SplitAfter(string(b), "\n") {
+			if strings.HasPrefix(l, prog+" proxy: ") {
+				io.WriteString(stderr, l)
+			}
+			if !strings.Contains(l, "disabling multiplexing") && !strings.Contains(l, "session request failed") {
+				msg += l
+			}
+		}
+		if strings.TrimSpace(msg) == "" && mux != "" && !muxAlive(mux) {
+			msg = "the connection closed"
+		}
+		if strings.TrimSpace(msg) != "" {
+			err := nextStep(c, name, fmt.Errorf("ssh to %s%s", name, said(msg)))
 			return 0, clierr.With(clierr.Code(err, clierr.Transport), err)
 		}
 	}

@@ -84,10 +84,10 @@ func doctor() doctorReport {
 	rep.Checks = append(rep.Checks, cfg, key)
 	sign, signedIn := checkSignIn()
 	rep.Checks = append(rep.Checks, sign...)
-	entry, reached := checkEntry(c, keyOK, signedIn)
+	entry, reached, w := checkEntry(c, keyOK, signedIn)
 	rep.Checks = append(rep.Checks, entry...)
 	rep.Checks = append(rep.Checks, checkSSHConfig(c)...)
-	rep.Checks = append(rep.Checks, checkOwnerKey(keycmd.DefaultDir()), checkRecoveryKey(c, reached), checkPolicies(), checkVersion())
+	rep.Checks = append(rep.Checks, checkOwnerKey(keycmd.DefaultDir()), checkRecoveryKey(c, reached), checkPolicies(), checkVersion(w, reached))
 
 	rep.OK = true
 	for _, ch := range rep.Checks {
@@ -152,13 +152,13 @@ func checkSignIn() ([]check, bool) {
 	}
 }
 
-func checkEntry(c *config, keyOK, signedIn bool) ([]check, bool) {
+func checkEntry(c *config, keyOK, signedIn bool) ([]check, bool, whoami) {
 	setup := prog + " auth login"
 	switch {
 	case c.Entry == "" || c.EntryKey == "":
-		return []check{{"entry", "warn", "not checked: no entry point configured", setup}}, false
+		return []check{{"entry", "warn", "not checked: no entry point configured", setup}}, false, whoami{}
 	case !keyOK && !signedIn:
-		return []check{{"entry", "warn", "not checked: not signed in", setup}}, false
+		return []check{{"entry", "warn", "not checked: not signed in", setup}}, false, whoami{}
 	}
 	out, said, err := entryOutputWithin(c, doctorTimeout, "whoami", "--json")
 	if err != nil && !errors.Is(err, errNoAnswer) {
@@ -169,12 +169,12 @@ func checkEntry(c *config, keyOK, signedIn bool) ([]check, bool) {
 	switch {
 	case errors.Is(err, errNoAnswer):
 		return []check{{"entry", "fail", fmt.Sprintf("%s did not answer within %s", c.Entry, doctorTimeout),
-			"check your network, then " + prog + " auth login"}}, false
+			"check your network, then " + prog + " auth login"}}, false, whoami{}
 	case err != nil && strings.Contains(said, "host key mismatch"):
 		return []check{{"entry", "fail", c.Entry + " answered with another host key than the one pinned in " + configPath(),
-			"compare with the entry point's key on the website's Settings page; if it changed there, run " + prog + " auth login -site URL, URL the website you sign in at"}}, false
+			"compare with the entry point's key on the website's Settings page; if it changed there, run " + prog + " auth login -site URL, URL the website you sign in at"}}, false, whoami{}
 	case err != nil:
-		return []check{{"entry", "fail", oneLine(err.Error()), "check the entry point's address and your SSH key, then " + prog + " setup again"}}, false
+		return []check{{"entry", "fail", oneLine(err.Error()), "check the entry point's address and your SSH key, then " + prog + " setup again"}}, false, whoami{}
 	}
 	w, ok := parseWhoami(out)
 	if !ok {
@@ -186,7 +186,7 @@ func checkEntry(c *config, keyOK, signedIn bool) ([]check, bool) {
 	for _, n := range w.Notices {
 		chs = append(chs, check{"notice", "info", n, ""})
 	}
-	return chs, true
+	return chs, true, w
 }
 
 // Your ssh's lines for "ssh root@NAME.DOMAIN": setup's, through trajrl
@@ -263,9 +263,16 @@ func checkPolicies() check {
 	return check{"policies", "ok", strings.Join(good, " "), ""}
 }
 
-// The version: the entry point has no command that names one.
-func checkVersion() check {
-	return check{"version", "ok", prog + " " + version + " (the entry point reports no version to compare it with)", ""}
+func checkVersion(w whoami, reached bool) check {
+	switch {
+	case !reached:
+		return check{"version", "ok", prog + " " + version + " (not compared: the entry point was not reached)", ""}
+	case w.TrajrlRelease == "":
+		return check{"version", "ok", prog + " " + version + " (not compared: the entry point is older than one that reports its version)", ""}
+	case newerVersion(w.TrajrlRelease, version):
+		return check{"version", "warn", fmt.Sprintf("%s %s is older than the current release, %s (entry point %s)", prog, version, w.TrajrlRelease, w.EntryVersion), prog + " update"}
+	}
+	return check{"version", "ok", fmt.Sprintf("%s %s; the entry point (%s) names %s as the current release", prog, version, w.EntryVersion, w.TrajrlRelease), ""}
 }
 
 // oneLine is the first line of s.

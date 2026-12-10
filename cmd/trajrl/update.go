@@ -25,7 +25,7 @@ import (
 
 const defaultReleaseBase = "https://github.com/hanlinai/trajrl-cli/releases/latest/download"
 
-const windowsInstall = "irm https://prod.trajrl.com/trajrl/install.ps1 | iex"
+const windowsInstall = "irm https://trajrl.com/trajrl/install.ps1 | iex"
 
 var releaseDir = regexp.MustCompile(`/v(\d+\.\d+\.\d+)/SHA256SUMS$`)
 

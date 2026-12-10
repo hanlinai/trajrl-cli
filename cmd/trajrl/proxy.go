@@ -28,7 +28,12 @@ func proxyCmd(args []string) int {
 
 func proxy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	say := func(format string, a ...any) int {
-		fmt.Fprintf(stderr, prog+" proxy: "+format+"\n", a...)
+		w := stderr
+		if f, err := os.OpenFile(os.Getenv(proxyLog), os.O_WRONLY|os.O_APPEND, 0); err == nil {
+			defer f.Close()
+			w = f
+		}
+		fmt.Fprintf(w, prog+" proxy: "+format+"\n", a...)
 		return 255
 	}
 	if len(args) != 3 {
@@ -61,6 +66,8 @@ func proxy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 }
 
 const proxyQuiet = "TRAJRL_PROXY_QUIET"
+
+const proxyLog = "TRAJRL_PROXY_LOG"
 
 // proxyUsage is proxy's usage, as the command table has it.
 const proxyUsage = "HOST PORT"

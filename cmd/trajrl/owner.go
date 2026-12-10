@@ -102,11 +102,11 @@ func sshCmd(args []string) int {
 // owner). An error: ssh was not run, or could not be; otherwise ssh's exit
 // status.
 func sandboxSSH(c *config, name string, opts, remote []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
-	return sandboxSSHContext(context.Background(), c, name, opts, remote, stdin, stdout, stderr)
+	return sandboxSSHContext(context.Background(), c, name, nil, opts, remote, stdin, stdout, stderr)
 }
 
 // sandboxSSHContext is sandboxSSH whose ssh is killed when ctx is done.
-func sandboxSSHContext(ctx context.Context, c *config, name string, opts, remote []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+func sandboxSSHContext(ctx context.Context, c *config, name string, mux *string, opts, remote []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	if c.Domain == "" {
 		return 0, fmt.Errorf("the entry point named no domain for sandbox names: run %s setup", prog)
 	}
@@ -145,6 +145,11 @@ func sandboxSSHContext(ctx context.Context, c *config, name string, opts, remote
 	}
 	f.Close()
 	argv := append([]string(nil), opts...)
+	if mux != nil {
+		if *mux = muxPath(host, key); *mux != "" {
+			argv = append(argv, sharedConn(*mux)...)
+		}
+	}
 	// The key trajrl setup saved (-i, or the one it found): ssh would
 	// otherwise offer only its own defaults, which are another key when
 	// setup was given one, and the sandbox would refuse the login. Without

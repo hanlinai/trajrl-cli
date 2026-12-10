@@ -24,10 +24,9 @@ import (
 	"github.com/hanlinai/trajrl-cli/internal/userverify"
 )
 
-// defaultSite is the production site's temporary name. The docs name its final one, https://trajrl.com; this changes
-// to it when the site moves there (trajrl-web deploy/PRODUCTION.md). A released trajrl keeps signing in here, so
-// prod.trajrl.com must keep serving the site after the move.
-const defaultSite = "https://prod.trajrl.com"
+// defaultSite is the production site. trajrl up to 0.6.1 signs in at its earlier name, https://prod.trajrl.com, which
+// still serves what trajrl calls there (/sbx/, /trajrl/; trajrl-web deploy/PRODUCTION.md).
+const defaultSite = "https://trajrl.com"
 
 type credentials struct {
 	Site    string `json:"site"`

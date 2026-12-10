@@ -14,8 +14,10 @@ var noticeTimeout = 5 * time.Second
 // whoami is the entry point's answer to "whoami --json": the account's
 // name and what the platform has to tell it, a line each.
 type whoami struct {
-	Name    string
-	Notices []string
+	Name          string
+	Notices       []string
+	EntryVersion  string
+	TrajrlRelease string
 }
 
 // parseWhoami reads the answer to "whoami --json": {"name", "notices"},
@@ -23,15 +25,17 @@ type whoami struct {
 // not a JSON object (an entry point that answered with the plain name).
 func parseWhoami(out []byte) (w whoami, ok bool) {
 	var v struct {
-		Name    string   `json:"name"`
-		Account string   `json:"account"`
-		Notices []string `json:"notices"`
+		Name          string   `json:"name"`
+		Account       string   `json:"account"`
+		Notices       []string `json:"notices"`
+		EntryVersion  string   `json:"entry_version"`
+		TrajrlRelease string   `json:"trajrl_release"`
 	}
 	b := bytes.TrimSpace(out)
 	if len(b) == 0 || b[0] != '{' || json.Unmarshal(b, &v) != nil {
 		return whoami{}, false
 	}
-	w.Name = v.Name
+	w.Name, w.EntryVersion, w.TrajrlRelease = v.Name, printable(v.EntryVersion), printable(v.TrajrlRelease)
 	if w.Name == "" {
 		w.Name = v.Account
 	}

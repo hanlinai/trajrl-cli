@@ -204,7 +204,7 @@ func withSetup(st tui.Status) tui.Status {
 	key, keyOK := checkSSHKey(c)
 	entry := check{"entry", "ok", c.Entry + " answered with the pinned host key", ""}
 	if !st.Configured {
-		chs, _ := checkEntry(c, keyOK, false)
+		chs, _, _ := checkEntry(c, keyOK, false)
 		entry = chs[0]
 	}
 	pol := checkPolicies()
