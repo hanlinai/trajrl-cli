@@ -269,8 +269,8 @@ func (m *Model) listPane(w, h int) []string {
 		return append(out, "",
 			line(w, seg{"  No sandboxes yet.", m.st.strong}),
 			"",
-			line(w, seg{"  n  ", m.st.key}, seg{newAction(m.o.Prog, "NAME", "SIZE").Line(), m.st.text}),
-			line(w, seg{"     asks the name and the size, then runs it with the terminal", m.st.muted}))
+			line(w, seg{"  n  ", m.st.key}, seg{newAction(m.o.Prog, "NAME").Line(), m.st.text}),
+			line(w, seg{"     asks the name, then runs it with the terminal: pick a machine there", m.st.muted}))
 	}
 	nameW, stateW, sizeW := 4, 5, 4
 	for _, s := range v {
@@ -648,7 +648,7 @@ func (m *Model) helpLines() []string {
 		{"r", start.Line(), "stopped, or its start failed"},
 		{"r", cmd("r"), "running"},
 		{"d", deleteAction(p, "NAME").Line(), "once you type NAME"},
-		{"n", newAction(p, "NAME", "SIZE").Line(), "asks both"},
+		{"n", newAction(p, "NAME").Line(), "asks the name; pick a machine"},
 		{"enter", "details", p + " show NAME --json"},
 		{"tab", "next pane", "list, details, results"},
 		{"j k ↑ ↓", "move, or scroll the pane in focus", ""},
@@ -782,17 +782,12 @@ func (m *Model) footer() []string {
 		return line(w, seg{" next: ", m.st.muted}, seg{cmd, m.st.accent})
 	}
 	switch {
-	case m.input == inNewName || m.input == inNewSize:
-		name, size := m.newName, ""
-		if m.input == inNewName {
-			name = strings.TrimSpace(m.ti.Value())
-			if name == "" {
-				name = "NAME"
-			}
-		} else {
-			size = strings.TrimSpace(m.ti.Value())
+	case m.input == inNewName:
+		name := strings.TrimSpace(m.ti.Value())
+		if name == "" {
+			name = "NAME"
 		}
-		b = dollar(newAction(m.o.Prog, name, size).Line(), m.st.strong)
+		b = dollar(newAction(m.o.Prog, name).Line(), m.st.strong)
 	case m.input == inDelete:
 		st := m.st.muted
 		if strings.TrimSpace(m.ti.Value()) == m.delName {
@@ -818,9 +813,7 @@ func (m *Model) band() string {
 	case m.input == inFilter:
 		mode, items = "FILTER", []keyItem{{"enter", "keep", true}, {"esc", "clear", true}}
 	case m.input == inNewName:
-		mode, items = "NEW", []keyItem{{"enter", "next: the size", true}, {"esc", "cancel", true}}
-	case m.input == inNewSize:
-		mode, items = "NEW", []keyItem{{"enter", "run it (empty: the default size)", true}, {"esc", "cancel", true}}
+		mode, items = "NEW", []keyItem{{"enter", "run it: pick a machine", true}, {"esc", "cancel", true}}
 	case m.input == inDelete:
 		mode, ms, items = "DELETE", m.st.pillBad, []keyItem{{"enter", "delete", true}, {"esc", "keep it", true}}
 	case m.scr == scrHelp:

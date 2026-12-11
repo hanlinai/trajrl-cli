@@ -174,8 +174,7 @@ func TestKeys(t *testing.T) {
 		{"start stopped", []string{"j", "j", "j", "r"}, "trajrl start old", Terminal},
 		{"k back up", []string{"j", "j", "k", "u"}, "trajrl unlock api", Terminal},
 		{"from the details", []string{"j", "j", "enter", "v"}, "trajrl verify db", Background},
-		{"new", []string{"n", "box", "enter", "medium", "enter"}, "trajrl new box --size medium", Terminal},
-		{"new, default size", []string{"n", "box", "enter", "enter"}, "trajrl new box", Terminal},
+		{"new", []string{"n", "box", "enter"}, "trajrl new box", Terminal},
 		{"delete", []string{"j", "d", "api", "enter"}, "trajrl rm api --yes", Background},
 		{"delete in the details", []string{"enter", "d", "web", "enter"}, "trajrl rm web --yes", Background},
 		{"filter then act", []string{"/", "ol", "enter", "r"}, "trajrl start old", Terminal},
@@ -204,7 +203,7 @@ func TestFlags(t *testing.T) {
 		want  string
 	}{
 		{[]string{"u"}, "trajrl unlock -x web"},
-		{[]string{"n", "box", "enter", "medium", "enter"}, "trajrl new -x box --size medium"},
+		{[]string{"n", "box", "enter"}, "trajrl new -x box"},
 		{[]string{"/", "ol", "enter", "r"}, "trajrl start -x old"},
 		{[]string{"j", "r"}, "trajrl restart api"},
 		{[]string{"j", "j", "v"}, "trajrl verify -x db"},

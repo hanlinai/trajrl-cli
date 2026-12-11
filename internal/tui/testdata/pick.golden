@@ -1,0 +1,9 @@
+
+Select a machine
+
+  MACHINE             vCPU  MEMORY   GPU              PER HOUR  FREE  REGION    CPU
+❯ m-3cbae413828b7140  4     16 GiB   -                $0.05     6     eu-north  INTEL XEON PLATINUM 8575C
+  m-77aa0c2e51d09b3f  8     32 GiB   -                $0.11     none  us-east   AMD EPYC 9654
+  g1                  30    120 GiB  2 × NVIDIA H100  $72.00    1     -         -
+
+↑↓ select · enter continue · ctrl-c cancel

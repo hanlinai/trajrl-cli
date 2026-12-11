@@ -51,8 +51,8 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/term"
 
-	"github.com/hanlinai/trajrl-cli/internal/attest"
 	"github.com/hanlinai/trajrl-cli/internal/cli/clierr"
+	"github.com/hanlinai/trajrl-cli/internal/cli/policyset"
 	"github.com/hanlinai/trajrl-cli/internal/ownerkey"
 	"github.com/hanlinai/trajrl-cli/internal/proto"
 	"github.com/hanlinai/trajrl-cli/internal/sealedfile"
@@ -89,6 +89,8 @@ flags of start, unlock and new:
   -first-boot                                          (start, unlock) accept a first boot: a blank disk is formatted
   -accept-recovered                                    (start, unlock) unlock a copy recovered after its host failed
                                                        without asking (the platform's notice is shown first)
+  -accept-shape SHAPE                                  (start, unlock) accept NAME at another shape than your record's: its
+                                                       boot must be of exactly this one (4c16g: 4 vCPUs, 16 GiB of memory)
   -prompt TEXT | -prompt-file FILE                     (new) start a coding agent on this task at the first boot; its
                                                        key is asked for (not shown), or read as one line from a pipe
   -agent claude|codex|pi -agent-provider P -no-agent-key
@@ -235,6 +237,7 @@ type opts struct {
 	image, registryAuth               string
 	acceptOlder, acceptNewer          uint64
 	firstBoot, acceptRecovered        bool
+	acceptShape                       string
 	prompt                            promptOpts
 	wait                              time.Duration
 	keyPath, statePath, knownHostPath string
@@ -387,6 +390,7 @@ func defineFlags(fs *flag.FlagSet, o *opts, cmd string, boot, jsonFlag bool) (pa
 		if cmd != "new" {
 			fs.BoolVar(&o.firstBoot, "first-boot", false, "accept a first boot (a blank disk formatted) for a sandbox that has never booted")
 			fs.BoolVar(&o.acceptRecovered, "accept-recovered", false, "unlock a copy recovered after its host failed without asking (its notice is shown)")
+			fs.StringVar(&o.acceptShape, "accept-shape", "", "accept the sandbox at another shape than your record's: its boot must be of exactly this one (4c16g; a refused start names it)")
 		}
 		// Taken by start and unlock too, to be refused there by name.
 		fs.StringVar(&o.prompt.text, "prompt", "", "(new) a task for a coding agent, started at the first boot")
@@ -815,19 +819,18 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 	if err != nil {
 		return err
 	}
-	// The production verifier and nothing else: Intel's root of trust,
-	// Intel's collateral fetched now, every TCB level required UpToDate.
-	v := &attest.TDX{}
-	for i, f := range o.policies {
-		p, err := attest.LoadPolicy(f)
-		if err != nil {
-			return err
+	var asked Asked
+	if isNew {
+		if asked, err = askedFromEntryArgs(entryArgs); err != nil {
+			return clierr.With(clierr.Usage, err)
 		}
-		if i == 0 {
-			v.Policy = p
-		} else {
-			v.Also = append(v.Also, p)
-		}
+	}
+	if _, _, ok := proto.ParseShape(o.acceptShape); o.acceptShape != "" && !ok && proto.SizeGPUs(o.acceptShape) == 0 {
+		return clierr.With(clierr.Usage, fmt.Errorf("-accept-shape %s: a shape is vCPUs and GiB of memory as 4c16g", o.acceptShape))
+	}
+	pols, err := policyset.Load(o.policies)
+	if err != nil {
+		return err
 	}
 	var authorized string
 	if o.authorizedKeys != "" {
@@ -936,13 +939,21 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 	// The account's signed statement of keys (#65, keys.go), at every
 	// unlock: the TD applies it if a key it trusts signed it.
 	statement := unlockStatement(entry, o.dir, name, os.Stderr)
-	size := view.Size
-	if s := sizeFromEntryArgs(entryArgs); isNew && s != "" {
-		size = s
+	size, vcpus, memoryGiB, err := bootShape(entry, name, isNew, asked)
+	if err != nil {
+		conn.Close()
+		return err
+	}
+	// The production verifier and nothing else: Intel's root of trust,
+	// Intel's collateral fetched now, every TCB level required UpToDate.
+	v, err := policyset.Verifier(pols, vcpus, memoryGiB)
+	if err != nil {
+		conn.Close()
+		return fmt.Errorf("%s was not unlocked: %w", name, err)
 	}
 	u := &ownerkey.Unlock{Verifier: v, Master: m, State: st, Name: name, SandboxID: sbID, New: isNew, FirstBoot: o.firstBoot,
 		AuthorizedKeys: authorized, SetupScript: setup, Image: o.image, RegistryAuth: registryAuth, AcceptOlder: o.acceptOlder, AcceptNewer: o.acceptNewer, KnownHosts: o.pinHosts(name, domain),
-		WebNames: names, KeyStatement: statement, Size: size}
+		WebNames: names, KeyStatement: statement, Size: size, VCPUs: vcpus, MemoryGiB: memoryGiB, AcceptShape: o.acceptShape}
 	res, err := u.Serve(conn)
 	if err == nil {
 		syncSSHPins(o, st, name, domain)
@@ -981,6 +992,32 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 		writeBootJSON(jsonOut, bootResultOf(name, state, res, hostKey))
 	}
 	return err
+}
+
+func bootShape(entry *ssh.Client, name string, isNew bool, asked Asked) (size string, vcpus, memoryGiB int, err error) {
+	view, err := showSandbox(entry, name)
+	if err != nil {
+		return "", 0, 0, fmt.Errorf("%s was not unlocked: could not read its vCPUs and memory at the platform, which its launch policy is computed from: %w", name, err)
+	}
+	size = view.Size
+	if isNew {
+		size = asked.Size
+	}
+	if proto.SizeGPUs(size) > 0 || !isNew && view.GPUs > 0 {
+		return size, 0, 0, nil
+	}
+	vcpus, memoryGiB = view.VCPUs, view.MemoryGiB
+	is := fmt.Sprintf("%d vCPUs and %d GiB of memory", vcpus, memoryGiB)
+	switch {
+	case vcpus < 1 || memoryGiB < 1:
+		return "", 0, 0, fmt.Errorf("%s was not unlocked: the platform does not say how many vCPUs and how much memory it has (show %s --json), and its launch policy is computed from them", name, name)
+	case !isNew || asked.VCPUs == 0 && asked.MemoryGiB == 0:
+	case asked.AtLeast && (vcpus < asked.VCPUs || memoryGiB < asked.MemoryGiB):
+		return "", 0, 0, fmt.Errorf("REFUSED: you asked for at least %d vCPUs and %d GiB of memory, and the platform made %s with %s: nothing was sent, and it is not unlocked. Remove it: rm %s --yes", asked.VCPUs, asked.MemoryGiB, name, is, name)
+	case !asked.AtLeast && (vcpus != asked.VCPUs || memoryGiB != asked.MemoryGiB):
+		return "", 0, 0, fmt.Errorf("REFUSED: you asked for the offer %s (%d vCPUs and %d GiB of memory), and the platform made %s with %s: nothing was sent, and it is not unlocked. Remove it: rm %s --yes", asked.Offer, asked.VCPUs, asked.MemoryGiB, name, is, name)
+	}
+	return size, vcpus, memoryGiB, nil
 }
 
 func takesLogins(entry *ssh.Client, st *ownerkey.State, name string) (*sandboxView, string) {

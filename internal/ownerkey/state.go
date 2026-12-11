@@ -45,6 +45,8 @@ type Record struct {
 	GPUs        int       `json:"gpus,omitempty"`
 	GPUModel    string    `json:"gpu_model,omitempty"`
 	NVSwitches  int       `json:"nvswitches,omitempty"`
+	VCPUs       int       `json:"vcpus,omitempty"`
+	MemoryGiB   int       `json:"memory_gib,omitempty"`
 	Updated     time.Time `json:"updated"`
 }
 

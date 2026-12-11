@@ -30,7 +30,7 @@ import (
 )
 
 // version is trajrl's version, set here in the source (no -X at build).
-const version = "0.6.9"
+const version = "0.7.0"
 
 const prog = "trajrl"
 
@@ -50,6 +50,7 @@ var handlers = map[string]func(args []string) int{
 	"start":        bootCmd,
 	"restart":      bootCmd,
 	"unlock":       bootCmd,
+	"restore":      restoreCmd,
 	"known-hosts":  knownHostsCmd,
 	"rename":       renameCmd,
 	"verify":       verifyCmd,
@@ -131,7 +132,7 @@ func run(args []string) int {
 		ownerkey.Tool = prog
 	}
 	switch args[0] {
-	case "exec", "cp", "new", "start", "restart", "unlock", "verify", "keys", "recovery-key":
+	case "exec", "cp", "new", "start", "restart", "unlock", "restore", "verify", "keys", "recovery-key":
 		if keyFileMissing(args) {
 			return fail(clierr.Usage, "-i needs your SSH private key file: -i KEYFILE")
 		}

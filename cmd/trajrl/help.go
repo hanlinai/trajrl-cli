@@ -16,7 +16,7 @@ var ownGroups = []struct {
 	Names []string
 }{
 	{"Start here", []string{"onboard", "auth", "setup", "doctor", "status", "dashboard"}},
-	{"Sandboxes, checked on this machine", []string{"new", "start", "restart", "unlock", "verify", "ssh", "proxy", "exec", "cp", "rename", "known-hosts"}},
+	{"Sandboxes, checked on this machine", []string{"new", "start", "restart", "unlock", "restore", "verify", "ssh", "proxy", "exec", "cp", "rename", "known-hosts"}},
 	{"Your keys and the images you accept", []string{"key", "keys", "recovery-key", "policy"}},
 	{"Sharing and backups", []string{"share", "backup"}},
 	{"More", []string{"tui", "skills", "version", "update", "help", "entry", "sbxkey", "sbxverify", "sbxapi"}},
@@ -181,9 +181,9 @@ func withoutEntryScript(sec string) string {
 	var b strings.Builder
 	skip := false
 	for _, l := range strings.SplitAfter(sec, "\n") {
+		l = strings.Replace(l, " [--setup-script -]", "", 1)
 		if strings.HasPrefix(l, "  ") && len(l) > 2 && l[2] != ' ' {
 			skip = false
-			l = strings.Replace(l, " [--setup-script -]", "", 1)
 		} else if strings.Contains(l, "--setup-script") {
 			skip = true
 		}

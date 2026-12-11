@@ -18,7 +18,7 @@ def test_version_is_checked_first(fake):
 
 
 def test_one_version():
-    assert trajrl.__version__ == "0.6.9"
+    assert trajrl.__version__ == "0.7.0"
 
 
 # The missing binary.

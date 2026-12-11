@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/hanlinai/trajrl-cli/internal/attest"
+	"github.com/hanlinai/trajrl-cli/internal/proto"
 	"github.com/hanlinai/trajrl-cli/internal/userverify"
 )
 
@@ -175,7 +176,9 @@ func noPolicy() string {
 
 // policyCmd is "policy list | add FILE | rm NAME".
 func policyCmd(args []string) int {
-	usage := func() int { return fail(2, "usage: %s policy list | add FILE | rm NAME", prog) }
+	usage := func() int {
+		return fail(2, "usage: %s policy list | add FILE | rm NAME | for SHAPE (4c16g: 4 vCPUs, 16 GiB)", prog)
+	}
 	if len(args) < 2 {
 		return usage()
 	}
@@ -228,6 +231,37 @@ func policyCmd(args []string) int {
 			return fail(1, "%v", err)
 		}
 		fmt.Printf("%s added: %s. Without -policy, start, unlock, new and verify accept it.\n", name, dst)
+		return 0
+	case "for":
+		if len(args) != 3 {
+			return usage()
+		}
+		vcpus, memoryGiB, ok := proto.ParseShape(args[2])
+		if !ok {
+			return fail(2, "%q is not a shape: write vCPUs and GiB of memory as 4c16g", args[2])
+		}
+		files, err := policies()
+		if err != nil {
+			return fail(1, "%v", err)
+		}
+		if len(files) == 0 {
+			return fail(1, "%s", noPolicy())
+		}
+		for _, f := range files {
+			p, err := attest.LoadPolicy(f)
+			if err != nil {
+				return fail(1, "%v", err)
+			}
+			r, err := p.For(vcpus, memoryGiB)
+			if err != nil {
+				return fail(1, "policy %s: %v", p.Name, err)
+			}
+			if p.Shape == "" {
+				continue
+			}
+			b, _ := json.MarshalIndent(r, "", "  ")
+			fmt.Println(string(b))
+		}
 		return 0
 	case "rm", "remove":
 		if len(args) != 3 {

@@ -86,30 +86,55 @@ func newFirst(args []string) []string {
 	if len(line.Entry("size")) > 1 {
 		os.Exit(failNext(clierr.Usage, "", "--size is given more than once: give it once"))
 	}
+	asked, err := line.Asked()
+	if err != nil {
+		os.Exit(failNext(clierr.Usage, "", "%v", err))
+	}
+	chosen := asked.Offer != "" || asked.AtLeast || len(line.Entry("max-price")) > 0 || len(line.Entry("size")) > 0
+	if gpu && chosen {
+		os.Exit(failNext(clierr.Usage, "", "--gpu picks the machine: give --gpu or --offer, --vcpus, --memory, --max-price, not both"))
+	}
 	if msg, next := newBlocked(args); msg != "" {
 		os.Exit(failNext(clierr.Failed, next, "%s", msg))
 	}
 	pick := interactive() && !clierr.WantsJSON(args[1:])
 	if gpu && !pick {
-		os.Exit(failNext(clierr.NeedsOwner, prog+" sizes", "--gpu picks a GPU machine on a terminal; without one, choose its size from %s sizes and give %s new [NAME] --size SIZE -y. next: %s sizes", prog, prog, prog))
+		os.Exit(failNext(clierr.NeedsOwner, prog+" offers", "--gpu picks a GPU machine on a terminal; without one, choose it from %s offers and give %s new [NAME] --offer ID -y. next: %s offers", prog, prog, prog))
 	}
 	ask := !yes && pick
 	newPolicies(args, ask)
 	c := loadConfigOrEmpty()
-	var offer sizeOffer
-	if gpu {
-		offer = pickGPU(c)
+	var picked *offer
+	if gpu || ask && !chosen {
+		picked = pickOffer(c, gpu)
 	}
 	named, at := keycmd.NameOfNew(args)
 	if named == "" {
 		args = slices.Insert(args, at, newName())
 	}
 	// A GPU size boots only its own image (the platform's gpu image), so it is never asked for one.
-	gpuSize := gpu
-	if gpu {
-		args = append(args, "--size", offer.Name)
-		args = confirmGPU(c, args, given, offer, true, yes)
-	} else if size := line.EntryValue("size"); proto.SizeGPUs(size) > 0 {
+	gpuSize := false
+	switch size := line.EntryValue("size"); {
+	case picked != nil:
+		if picked.ID != "" {
+			args = append(args, "--offer", picked.ID)
+		} else {
+			args = append(args, "--size", picked.Name)
+		}
+		if gpuSize = picked.GPUs > 0 || proto.SizeGPUs(picked.size()) > 0; gpuSize {
+			args = confirmGPU(c, args, given, *picked, true, yes)
+		} else {
+			showOffer(c, args, *picked)
+		}
+	case asked.Offer != "" && asked.Size != "":
+		gpuSize = true
+		s, listed := offerByID(c, asked.Offer)
+		args = confirmGPU(c, args, given, s, listed, yes)
+	case asked.Offer != "" && ask:
+		if s, listed := offerByID(c, asked.Offer); listed {
+			showOffer(c, args, s)
+		}
+	case proto.SizeGPUs(size) > 0:
 		gpuSize = true
 		s, listed := gpuOffer(c, size)
 		args = confirmGPU(c, args, given, s, listed, yes)
@@ -192,14 +217,25 @@ func adoptPolicies(cmd string, asJSON, ask bool) {
 		// asking, so that a sandbox the platform places on that hardware
 		// unlocks. A size or a revision the owner does not hold is still
 		// asked, so a "policy rm" stays removed.
-		var sameSize []string
+		var sameSize, shaped []string
 		missing = slices.DeleteFunc(missing, func(f string) bool {
 			if heldSize(files, f) {
 				sameSize = append(sameSize, f)
 				return true
 			}
+			if heldSuperseded(f) {
+				shaped = append(shaped, f)
+				return true
+			}
 			return false
 		})
+		if len(shaped) > 0 {
+			if err := addPublished(shaped); err != nil {
+				fmt.Fprintf(os.Stderr, "note: the published launch policy for every shape of an image you already accept could not be added: %v\n", err)
+			} else if !asJSON {
+				fmt.Fprintf(os.Stderr, "note: added the published launch policy for every shape of an image revision you already accept by size\n")
+			}
+		}
 		if len(sameSize) > 0 {
 			if err := addPublished(sameSize); err != nil {
 				fmt.Fprintf(os.Stderr, "note: the published launch policies for other hardware could not all be added: %v\n", err)
@@ -362,7 +398,39 @@ func heldSize(carried []string, f string) bool {
 			return true
 		}
 	}
+	for c, sum := range superseded {
+		if publishedRevision(c) != rev || path.Base(c) != size {
+			continue
+		}
+		if got, err := os.ReadFile(filepath.Join(policyDir(), publishedName(c))); err == nil && fmt.Sprintf("%x", sha256.Sum256(got)) == sum {
+			return true
+		}
+	}
 	return false
+}
+
+// heldSuperseded says whether f is a shape policy (cpu.json) whose image
+// revision and machine model the policy directory already accepts through one
+// of the per-size files it supersedes, byte for byte.
+func heldSuperseded(f string) bool {
+	if path.Base(f) != "cpu.json" {
+		return false
+	}
+	for c, sum := range superseded {
+		if path.Dir(c) != path.Dir(f) {
+			continue
+		}
+		if got, err := os.ReadFile(filepath.Join(policyDir(), publishedName(c))); err == nil && fmt.Sprintf("%x", sha256.Sum256(got)) == sum {
+			return true
+		}
+	}
+	return false
+}
+
+var superseded = map[string]string{
+	"policies/rev17/generic/small.json":  "80ee8707e52bbcada5ca643d2d9a6392809d6cd42e042f585861821725cd804a",
+	"policies/rev17/generic/medium.json": "21075e9205a7a7039ad04edf3ed0ac54707396e197a3e53e0f6268bdca2dee87",
+	"policies/rev17/generic/large.json":  "1e3de67186ae1d1fce32d1336438883181df66bf992a81fd219a834b31d4b182",
 }
 
 func publishedName(f string) string {

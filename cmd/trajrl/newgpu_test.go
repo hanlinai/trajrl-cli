@@ -83,7 +83,7 @@ func TestNewGPUConfirm(t *testing.T) {
 
 	_, errs, code := trajrl(t, "", "new", "--gpu", "--json")
 	var j errJSON
-	if code != 3 || json.Unmarshal([]byte(lastLine(errs)), &j) != nil || j.Code != 3 || j.Next != "trajrl sizes" {
+	if code != 3 || json.Unmarshal([]byte(lastLine(errs)), &j) != nil || j.Code != 3 || j.Next != "trajrl offers" {
 		t.Fatalf("new --gpu without a terminal: %d %q", code, errs)
 	}
 	if _, errs, code := trajrl(t, "", "new", "--gpu", "--size", "h100x2"); code != 2 || !strings.Contains(errs, "not both") {
@@ -279,9 +279,13 @@ func TestMoneyAndHours(t *testing.T) {
 		t.Errorf("aboutHours: %q %q", aboutHours(1), aboutHours(6))
 	}
 	ph := 72.0
-	rows := gpuRows([]sizeOffer{{Name: "h100x2", VCPUs: 30, MemoryGiB: 120, GPUs: 2, GPUModel: "h100", PerHour: &ph}}, "EUR")
-	if rows[0].Offer != "available · 72.00 EUR / hour" || rows[0].Price != "72.00 EUR / hour" {
-		t.Errorf("gpuRows: %+v", rows[0])
+	rows := offerRows([]offer{{ID: "g1:h100x2", Machine: "g1", VCPUs: 30, MemoryGiB: 120, GPUs: 2, GPUModel: "h100", PerHour: &ph, Currency: "EUR", CPUModel: "INTEL(R) XEON(R) PLATINUM 8575C", DiskGiB: 200, MaxDiskGiB: 200},
+		{ID: "c1:1c2g", Machine: "c1", VCPUs: 1, MemoryGiB: 2, DiskGiB: 10, MaxDiskGiB: 100}, {Name: "small", VCPUs: 1, MemoryGiB: 2}})
+	if got := strings.Join(rows[0].Cells, "|"); got != "g1|30|120 GiB|200 GiB|2 × NVIDIA H100|72.00 EUR|yes|-|INTEL XEON PLATINUM 8575C" || rows[0].Picked != "g1 · 2 × NVIDIA H100 · 200 GiB disk · 72.00 EUR / hour" || !rows[0].Free {
+		t.Errorf("offerRows: %+v", rows[0])
+	}
+	if rows[1].Cells[3] != "10-100 GiB" || rows[2].Cells[3] != "-" {
+		t.Errorf("offerRows: the disk of a menu host's row %q, of a size's %q", rows[1].Cells[3], rows[2].Cells[3])
 	}
 }
 

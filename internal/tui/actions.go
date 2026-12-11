@@ -70,13 +70,9 @@ func deleteAction(prog, name string) Action {
 	return Action{[]string{prog, "rm", name, "--yes"}, Background}
 }
 
-// newAction is "n": a name, and a size or "" for the platform's default.
-func newAction(prog, name, size string) Action {
-	args := []string{prog, "new", name}
-	if size != "" {
-		args = append(args, "--size", size)
-	}
-	return Action{args, Terminal}
+// newAction is "n": a name; the machine is picked on the terminal.
+func newAction(prog, name string) Action {
+	return Action{[]string{prog, "new", name}, Terminal}
 }
 
 // JoinLine is argv as one shell command line: a word with anything but
