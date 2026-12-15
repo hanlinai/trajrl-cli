@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -214,26 +216,70 @@ func Printable(s string) string {
 	}, strings.ToValidUTF8(s, ""))
 }
 
+// LimitedWaitMax is how long, in all, a command the entry point refused
+// for its account's command budget is tried again before the refusal is
+// the answer.
+var LimitedWaitMax = 2 * time.Minute
+
+var retryIn = regexp.MustCompile(`try again in (\d+)s`)
+
+// LimitedWait tells whether a command that ended with exit status code and
+// said msg on stderr was refused by the entry point's command budget, and
+// how long to wait before trying it again: what the entry point said, or 2
+// seconds from one that does not say, and up to a second more.
+func LimitedWait(code int, msg string) (time.Duration, bool) {
+	if code != 3 || !strings.Contains(msg, "too many commands in a short time") {
+		return 0, false
+	}
+	wait := 2 * time.Second
+	if m := retryIn.FindStringSubmatch(msg); m != nil {
+		if s, err := strconv.Atoi(m[1]); err == nil && s > 0 {
+			wait = time.Duration(min(s, int(LimitedWaitMax/time.Second))) * time.Second
+		}
+	}
+	return wait + time.Duration(rand.Int64N(int64(time.Second))), true
+}
+
+func exitStatus(err error) int {
+	var exit *ssh.ExitError
+	if errors.As(err, &exit) {
+		return exit.ExitStatus()
+	}
+	return -1
+}
+
 // OpenUnlock runs `unlock NAME` on the entry point and waits for the
 // platform to hand over the TD's connection. It returns that connection and
-// the sandbox ID the platform named.
+// the sandbox ID the platform named. Refused for the command budget, it
+// tries again (LimitedWait).
 func OpenUnlock(entry *ssh.Client, name string, wait time.Duration, show ...io.Writer) (net.Conn, string, error) {
 	if !ValidName(name) {
 		return nil, "", fmt.Errorf("%q is not a sandbox name", name)
 	}
+	start := time.Now()
+	for {
+		conn, id, again, err := openUnlock(entry, name, wait, show...)
+		if again == 0 || time.Since(start)+again > LimitedWaitMax {
+			return conn, id, err
+		}
+		time.Sleep(again)
+	}
+}
+
+func openUnlock(entry *ssh.Client, name string, wait time.Duration, show ...io.Writer) (_ net.Conn, _ string, again time.Duration, _ error) {
 	sess, err := entry.NewSession()
 	if err != nil {
-		return nil, "", err
+		return nil, "", 0, err
 	}
 	stdin, err := sess.StdinPipe()
 	if err != nil {
 		sess.Close()
-		return nil, "", err
+		return nil, "", 0, err
 	}
 	stdout, err := sess.StdoutPipe()
 	if err != nil {
 		sess.Close()
-		return nil, "", err
+		return nil, "", 0, err
 	}
 	stderr := &limitedBuffer{max: 4 << 10}
 	sess.Stderr = stderr
@@ -244,22 +290,25 @@ func OpenUnlock(entry *ssh.Client, name string, wait time.Duration, show ...io.W
 	}
 	if err := sess.Start("unlock " + name); err != nil {
 		sess.Close()
-		return nil, "", fmt.Errorf("unlock %s: %w", name, err)
+		return nil, "", 0, fmt.Errorf("unlock %s: %w", name, err)
 	}
-	failed := func(err error) (net.Conn, string, error) {
+	failed := func(err error) (net.Conn, string, time.Duration, error) {
 		sess.Close()
 		werr := sess.Wait()
 		if lines != nil {
 			lines.flush()
 		}
 		msg := stderr.String()
+		if d, ok := LimitedWait(exitStatus(werr), msg); ok {
+			again = d
+		}
 		if msg == "" && werr != nil {
 			msg = werr.Error()
 		}
 		if msg != "" {
-			return nil, "", fmt.Errorf("unlock %s: %v\n  the platform said: %s", name, err, msg)
+			return nil, "", again, fmt.Errorf("unlock %s: %v\n  the platform said: %s", name, err, msg)
 		}
-		return nil, "", fmt.Errorf("unlock %s: %w", name, err)
+		return nil, "", again, fmt.Errorf("unlock %s: %w", name, err)
 	}
 	r := bufio.NewReader(stdout)
 	timer := time.AfterFunc(wait, func() { sess.Close() })
@@ -273,7 +322,7 @@ func OpenUnlock(entry *ssh.Client, name string, wait time.Duration, show ...io.W
 	return NewStreamConn(r, stdin, func() error {
 		stdin.Close()
 		return sess.Close()
-	}), id, nil
+	}), id, 0, nil
 }
 
 // RunEntry runs one entry command and returns its output; a non-zero exit is
@@ -283,16 +332,28 @@ func RunEntry(entry *ssh.Client, args []string) (string, error) {
 }
 
 // RunEntryInput is RunEntry with input on the command's standard input
-// (nil: none).
+// (nil: none). Refused for the command budget, it tries again
+// (LimitedWait).
 func RunEntryInput(entry *ssh.Client, args []string, input []byte) (string, error) {
 	for _, a := range args {
 		if a == "" || strings.ContainsAny(a, " \t\r\n'\"\\`$;&|<>") {
 			return "", fmt.Errorf("%q cannot be passed to the entry point as one word", a)
 		}
 	}
+	start := time.Now()
+	for {
+		out, again, err := runEntryInput(entry, args, input)
+		if again == 0 || time.Since(start)+again > LimitedWaitMax {
+			return out, err
+		}
+		time.Sleep(again)
+	}
+}
+
+func runEntryInput(entry *ssh.Client, args []string, input []byte) (string, time.Duration, error) {
 	sess, err := entry.NewSession()
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	defer sess.Close()
 	errb := &limitedBuffer{max: 4 << 10}
@@ -302,10 +363,11 @@ func RunEntryInput(entry *ssh.Client, args []string, input []byte) (string, erro
 		sess.Stdin = bytes.NewReader(input)
 	}
 	if err := sess.Run(strings.Join(args, " ")); err != nil {
+		again, _ := LimitedWait(exitStatus(err), errb.String())
 		if msg := errb.String(); msg != "" {
-			return outb.String(), fmt.Errorf("%s: %s", args[0], strings.TrimPrefix(msg, args[0]+": "))
+			return outb.String(), again, fmt.Errorf("%s: %s", args[0], strings.TrimPrefix(msg, args[0]+": "))
 		}
-		return outb.String(), fmt.Errorf("%s: %w", args[0], err)
+		return outb.String(), again, fmt.Errorf("%s: %w", args[0], err)
 	}
-	return outb.String(), nil
+	return outb.String(), 0, nil
 }

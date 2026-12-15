@@ -15,6 +15,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/hanlinai/trajrl-cli/internal/cli/clierr"
+	"github.com/hanlinai/trajrl-cli/internal/ownerkey"
 	"github.com/hanlinai/trajrl-cli/internal/userverify"
 )
 
@@ -160,10 +161,12 @@ func forwardCmd(args []string) int {
 
 // entryOutput runs one command at the entry point with no input and
 // returns what it printed; a status other than 0 is an error with what it
-// said on stderr.
+// said on stderr. Refused for the command budget, it tries again
+// (ownerkey.LimitedWait).
 func entryOutput(c *config, args ...string) ([]byte, error) {
-	var out, errb bytes.Buffer
-	code := forward(c, args, bytes.NewReader(nil), &out, &errb)
+	var out bytes.Buffer
+	var errb lockedBuffer
+	code := forwardAgain(c, args, time.Now().Add(ownerkey.LimitedWaitMax), &out, &errb)
 	if code != 0 {
 		msg := strings.TrimSpace(errb.String())
 		if msg == "" {
@@ -172,6 +175,24 @@ func entryOutput(c *config, args ...string) ([]byte, error) {
 		return out.Bytes(), fmt.Errorf("%s: %s", args[0], msg)
 	}
 	return out.Bytes(), nil
+}
+
+// forwardAgain is forward with no input that tries a command refused for
+// the command budget again until by; what a try printed is dropped before
+// the next.
+func forwardAgain(c *config, args []string, by time.Time, out io.Writer, errw *lockedBuffer) int {
+	for {
+		var o bytes.Buffer
+		errw.Reset()
+		code := forward(c, args, bytes.NewReader(nil), &o, errw)
+		again, limited := ownerkey.LimitedWait(code, errw.String())
+		if !limited || time.Now().Add(again).After(by) {
+			out.Write(o.Bytes())
+			return code
+		}
+		errw.keepRefusal()
+		time.Sleep(again)
+	}
 }
 
 // errNoAnswer: the entry point did not answer in time.
@@ -189,7 +210,7 @@ func entryOutputWithin(c *config, limit time.Duration, args ...string) (out []by
 	done := make(chan result, 1)
 	go func() {
 		var o bytes.Buffer
-		code := forward(c, args, bytes.NewReader(nil), &o, &errb)
+		code := forwardAgain(c, args, time.Now().Add(limit), &o, &errb)
 		done <- result{o.Bytes(), code}
 	}()
 	select {
@@ -204,14 +225,19 @@ func entryOutputWithin(c *config, limit time.Duration, args ...string) (out []by
 		}
 		return r.out, said, nil
 	case <-time.After(limit):
-		return nil, strings.TrimSpace(strings.ReplaceAll(errb.String(), "\r", "")), errNoAnswer
+		said = strings.TrimSpace(strings.ReplaceAll(errb.String(), "\r", ""))
+		if r := errb.lastRefusal(); r != "" {
+			return nil, said, fmt.Errorf("%s: %s", args[0], r)
+		}
+		return nil, said, errNoAnswer
 	}
 }
 
 // lockedBuffer is a bytes.Buffer written and read from two goroutines.
 type lockedBuffer struct {
-	mu sync.Mutex
-	b  bytes.Buffer
+	mu      sync.Mutex
+	b       bytes.Buffer
+	refusal string
 }
 
 func (l *lockedBuffer) Write(p []byte) (int, error) {
@@ -224,4 +250,22 @@ func (l *lockedBuffer) String() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.b.String()
+}
+
+func (l *lockedBuffer) Reset() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.b.Reset()
+}
+
+func (l *lockedBuffer) keepRefusal() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.refusal = strings.TrimSpace(strings.ReplaceAll(l.b.String(), "\r", ""))
+}
+
+func (l *lockedBuffer) lastRefusal() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.refusal
 }

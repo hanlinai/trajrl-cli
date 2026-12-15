@@ -43,6 +43,7 @@ import (
 
 	"github.com/hanlinai/trajrl-cli/internal/attest"
 	"github.com/hanlinai/trajrl-cli/internal/gpuattest"
+	"github.com/hanlinai/trajrl-cli/internal/ownerkey"
 	"github.com/hanlinai/trajrl-cli/internal/proto"
 )
 
@@ -139,6 +140,22 @@ func run(c *ssh.Client, cmd string) ([]byte, string, error) {
 	s.Stdout, s.Stderr = &out, &errb
 	err = s.Run(cmd)
 	return out.Bytes(), strings.TrimSpace(errb.String()), err
+}
+
+func runAgain(c *ssh.Client, cmd string) ([]byte, string, error) {
+	start := time.Now()
+	for {
+		out, errs, err := run(c, cmd)
+		var exit *ssh.ExitError
+		if !errors.As(err, &exit) {
+			return out, errs, err
+		}
+		again, limited := ownerkey.LimitedWait(exit.ExitStatus(), errs)
+		if !limited || time.Since(start)+again > ownerkey.LimitedWaitMax {
+			return out, errs, err
+		}
+		time.Sleep(again)
+	}
 }
 
 // DialEntry logs in to the service's SSH entry point at entry (host:port),
@@ -363,7 +380,7 @@ func Check(ctx context.Context, t Target, v Verifier) (*Report, error) {
 		defer entry.Close()
 		// What the service says about the sandbox. Only its ID is used
 		// from here on, and the quote has to agree with it.
-		out, errs, err := run(entry, "show "+t.Name+" --json")
+		out, errs, err := runAgain(entry, "show "+t.Name+" --json")
 		if err != nil {
 			if strings.HasSuffix(strings.TrimSpace(errs), ": not found") {
 				return nil, fmt.Errorf("%w named %s", ErrNoSandbox, t.Name)
