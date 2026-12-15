@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
 
 //go:embed shape
@@ -349,7 +351,28 @@ func ShapeRTMR0(env string, vcpus, memoryGiB int) ([]byte, error) {
 	return mr, nil
 }
 
+var (
+	shapesKnown  sync.Map
+	shapesCached atomic.Int64
+)
+
+const shapesCacheMax = 4096
+
 func ShapeKnown(vcpus, memoryGiB int) bool {
+	k := [2]int{vcpus, memoryGiB}
+	if v, ok := shapesKnown.Load(k); ok {
+		return v.(bool)
+	}
+	known := shapeFits(vcpus, memoryGiB)
+	if shapesCached.Load() < shapesCacheMax {
+		if _, had := shapesKnown.LoadOrStore(k, known); !had {
+			shapesCached.Add(1)
+		}
+	}
+	return known
+}
+
+func shapeFits(vcpus, memoryGiB int) bool {
 	for env := range shapeEnvs {
 		if _, err := shapeHOB(env, vcpus, memoryGiB); err == nil {
 			return true

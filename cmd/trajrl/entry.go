@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
-	"net"
 	"os"
 	"strings"
 	"sync"
@@ -20,25 +19,10 @@ import (
 )
 
 // dialEntry logs in to the configured entry point, its key pinned, with
-// the configured SSH key or the SSH agent.
-func dialEntry(c *config) (*ssh.Client, error) {
-	for try := 1; ; try++ {
-		client, err := dialEntryOnce(c)
-		var op *net.OpError
-		if err == nil || try == earlyTries || !errors.Is(err, io.EOF) && !(errors.As(err, &op) && op.Op == "read" && !op.Timeout()) {
-			return client, err
-		}
-		earlyPause(try)
-	}
-}
-
-const earlyTries = 5
-
-func earlyPause(try int) {
-	time.Sleep(time.Duration(rand.Int64N(int64(200 * time.Millisecond << try))))
-}
-
-func dialEntryOnce(c *config) (*ssh.Client, error) {
+// the configured SSH key or the SSH agent. A connection the entry point
+// closed at the handshake is tried again until by
+// (userverify.DialEntryBy).
+func dialEntry(c *config, by time.Time) (*ssh.Client, error) {
 	if c.Entry == "" || c.EntryKey == "" {
 		_, err := loadConfig()
 		if err == nil {
@@ -47,7 +31,7 @@ func dialEntryOnce(c *config) (*ssh.Client, error) {
 		return nil, err
 	}
 	if cred, _ := activeCredentials(); cred != nil {
-		return userverify.DialEntry(c.Entry, c.EntryKey, nil)
+		return userverify.DialEntryBy(c.Entry, c.EntryKey, nil, by)
 	}
 	file, locked := c.identityFile()
 	if file == "" && !userverify.AgentHasKeys() {
@@ -57,38 +41,206 @@ func dialEntryOnce(c *config) (*ssh.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return userverify.DialEntry(c.Entry, c.EntryKey, id.Auth)
+	return userverify.DialEntryBy(c.Entry, c.EntryKey, id.Auth, by)
+}
+
+const earlyTries = 5
+
+func earlyPause(try int) {
+	time.Sleep(time.Duration(rand.Int64N(int64(200 * time.Millisecond << try))))
 }
 
 // forward runs one command at the entry point as the owner's ssh would
 // without a terminal: the words joined by one space, stdin given to it,
 // its stdout and stderr as they come. It returns the command's exit
 // status, or 255 if it has none (the entry point not reached, the session
-// cut).
+// cut). A command the entry point refused is tried again for up to
+// ownerkey.LimitedWaitMax (forwardBy).
 func forward(c *config, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	client, err := dialEntry(c)
+	return forwardBy(c, args, time.Now().Add(ownerkey.LimitedWaitMax), stdin, stdout, stderr)
+}
+
+// forwardBy is forward that tries a command the entry point refused again
+// until by: refused for the command budget, after the wait it names; its
+// connection closed at the handshake, with backoff (dialEntry). Neither
+// ran anything. A command that was given any of stdin is not tried again,
+// and what a refused try said is not shown.
+func forwardBy(c *config, args []string, by time.Time, stdin io.Reader, stdout, stderr io.Writer) int {
+	var in *sharedInput
+	if stdin != nil {
+		in = &sharedInput{r: stdin, ch: make(chan []byte)}
+	}
+	for {
+		held := &heldRefusal{w: stderr}
+		code, given := forwardOnce(c, args, by, in, stdout, held)
+		again, limited := ownerkey.LimitedWait(code, held.said())
+		if !limited || given || time.Now().Add(again).After(by) {
+			held.flush()
+			return code
+		}
+		if k, ok := stderr.(*lockedBuffer); ok {
+			k.keepRefusal(held.said())
+		}
+		time.Sleep(again)
+	}
+}
+
+func forwardOnce(c *config, args []string, by time.Time, in *sharedInput, stdout, stderr io.Writer) (code int, given bool) {
+	client, err := dialEntry(c, by)
 	if err != nil {
 		clierr.Write(stderr, prog, jsonMode, clierr.Transport, err.Error())
-		return clierr.Transport
+		return clierr.Transport, false
 	}
 	defer client.Close()
 	s, err := client.NewSession()
 	if err != nil {
 		clierr.Write(stderr, prog, jsonMode, clierr.Transport, err.Error())
-		return clierr.Transport
+		return clierr.Transport, false
 	}
 	defer s.Close()
-	s.Stdin, s.Stdout, s.Stderr = stdin, stdout, stderr
+	s.Stdout, s.Stderr = stdout, stderr
+	if in != nil {
+		t := &tryInput{in: in, end: make(chan struct{})}
+		defer func() { given = t.stop() }()
+		s.Stdin = t
+	}
 	err = s.Run(strings.Join(args, " "))
 	var exit *ssh.ExitError
 	switch {
 	case err == nil:
-		return 0
+		return 0, false
 	case errors.As(err, &exit):
-		return exit.ExitStatus()
+		return exit.ExitStatus(), false
 	}
 	clierr.Write(stderr, prog, jsonMode, clierr.Transport, "the entry point: "+err.Error())
-	return clierr.Transport
+	return clierr.Transport, false
+}
+
+// sharedInput is the owner's stdin given to one try of a command after
+// another: one goroutine reads it, so a try that ended keeps none of it
+// (an ssh session's own reader of a terminal would take the next line).
+type sharedInput struct {
+	r    io.Reader
+	once sync.Once
+	ch   chan []byte
+	err  error
+	back []byte
+}
+
+func (s *sharedInput) pump() {
+	for {
+		b := make([]byte, 32<<10)
+		n, err := s.r.Read(b)
+		if n > 0 {
+			s.ch <- b[:n]
+		}
+		if err != nil {
+			s.err = err
+			close(s.ch)
+			return
+		}
+	}
+}
+
+// tryInput is one try's share of a sharedInput: what it reads, until the
+// try ends; given tells whether it read anything.
+type tryInput struct {
+	in    *sharedInput
+	end   chan struct{}
+	mu    sync.Mutex
+	rest  []byte
+	given bool
+}
+
+func (t *tryInput) stop() bool {
+	close(t.end)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.given
+}
+
+func (t *tryInput) Read(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.rest) == 0 {
+		select {
+		case <-t.end:
+			return 0, io.EOF
+		default:
+		}
+		if b := t.in.back; b != nil {
+			t.in.back = nil
+			t.rest = b
+		} else {
+			t.in.once.Do(func() { go t.in.pump() })
+			select {
+			case b, ok := <-t.in.ch:
+				if !ok {
+					return 0, t.in.err
+				}
+				select {
+				case <-t.end:
+					t.in.back = b
+					return 0, io.EOF
+				default:
+				}
+				t.rest = b
+			case <-t.end:
+				return 0, io.EOF
+			}
+		}
+		t.given = true
+	}
+	n := copy(p, t.rest)
+	t.rest = t.rest[n:]
+	return n, nil
+}
+
+// heldRefusal passes a command's stderr on, except the command budget's
+// refusal, which it holds: shown only if the command is not tried again.
+type heldRefusal struct {
+	w       io.Writer
+	mu      sync.Mutex
+	all     []byte
+	held    []byte
+	passing bool
+}
+
+const refusalText = "too many commands in a short time"
+
+func (h *heldRefusal) Write(p []byte) (int, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.all) < 4<<10 {
+		h.all = append(h.all, p[:min(len(p), 4<<10-len(h.all))]...)
+	}
+	if h.passing {
+		return h.w.Write(p)
+	}
+	h.held = append(h.held, p...)
+	if s := string(h.held); !strings.HasPrefix(s, refusalText) && !strings.HasPrefix(refusalText, s) {
+		h.passing = true
+		if _, err := h.w.Write(h.held); err != nil {
+			return 0, err
+		}
+		h.held = nil
+	}
+	return len(p), nil
+}
+
+func (h *heldRefusal) said() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return string(h.all)
+}
+
+func (h *heldRefusal) flush() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.held) > 0 {
+		h.w.Write(h.held)
+		h.held = nil
+	}
 }
 
 // separators are the words a shell would have taken as the end of one
@@ -161,12 +313,11 @@ func forwardCmd(args []string) int {
 
 // entryOutput runs one command at the entry point with no input and
 // returns what it printed; a status other than 0 is an error with what it
-// said on stderr. Refused for the command budget, it tries again
-// (ownerkey.LimitedWait).
+// said on stderr. Refused, it tries again (forward).
 func entryOutput(c *config, args ...string) ([]byte, error) {
 	var out bytes.Buffer
 	var errb lockedBuffer
-	code := forwardAgain(c, args, time.Now().Add(ownerkey.LimitedWaitMax), &out, &errb)
+	code := forward(c, args, nil, &out, &errb)
 	if code != 0 {
 		msg := strings.TrimSpace(errb.String())
 		if msg == "" {
@@ -175,24 +326,6 @@ func entryOutput(c *config, args ...string) ([]byte, error) {
 		return out.Bytes(), fmt.Errorf("%s: %s", args[0], msg)
 	}
 	return out.Bytes(), nil
-}
-
-// forwardAgain is forward with no input that tries a command refused for
-// the command budget again until by; what a try printed is dropped before
-// the next.
-func forwardAgain(c *config, args []string, by time.Time, out io.Writer, errw *lockedBuffer) int {
-	for {
-		var o bytes.Buffer
-		errw.Reset()
-		code := forward(c, args, bytes.NewReader(nil), &o, errw)
-		again, limited := ownerkey.LimitedWait(code, errw.String())
-		if !limited || time.Now().Add(again).After(by) {
-			out.Write(o.Bytes())
-			return code
-		}
-		errw.keepRefusal()
-		time.Sleep(again)
-	}
 }
 
 // errNoAnswer: the entry point did not answer in time.
@@ -210,7 +343,7 @@ func entryOutputWithin(c *config, limit time.Duration, args ...string) (out []by
 	done := make(chan result, 1)
 	go func() {
 		var o bytes.Buffer
-		code := forwardAgain(c, args, time.Now().Add(limit), &o, &errb)
+		code := forwardBy(c, args, time.Now().Add(limit), nil, &o, &errb)
 		done <- result{o.Bytes(), code}
 	}()
 	select {
@@ -252,16 +385,10 @@ func (l *lockedBuffer) String() string {
 	return l.b.String()
 }
 
-func (l *lockedBuffer) Reset() {
+func (l *lockedBuffer) keepRefusal(said string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.b.Reset()
-}
-
-func (l *lockedBuffer) keepRefusal() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.refusal = strings.TrimSpace(strings.ReplaceAll(l.b.String(), "\r", ""))
+	l.refusal = strings.TrimSpace(strings.ReplaceAll(said, "\r", ""))
 }
 
 func (l *lockedBuffer) lastRefusal() string {

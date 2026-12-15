@@ -31,7 +31,8 @@ func TestMain(m *testing.M) {
 // fakeEntry is a stand-in for the platform's SSH entry point, as
 // internal/cli/keycmd's recovered_test.go has one: any key logs in, each
 // exec is recorded and answered by handle, which gets the command's stdin
-// and returns its exit status.
+// and returns its exit status, or a negative one to cut the connection
+// without an answer.
 type fakeEntry struct {
 	addr, key string
 	mu        sync.Mutex
@@ -58,11 +59,15 @@ func newFakeEntry(t *testing.T, handle func(cmd string, stdin io.Reader, out, er
 	}
 	t.Cleanup(func() { l.Close() })
 	e := &fakeEntry{addr: l.Addr().String(), key: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(signer.PublicKey()))), handle: handle}
-	serve := func(ch ssh.Channel, cmd string) {
+	serve := func(sc *ssh.ServerConn, ch ssh.Channel, cmd string) {
 		e.mu.Lock()
 		e.execs = append(e.execs, cmd)
 		e.mu.Unlock()
 		code := e.handle(cmd, ch, ch, ch.Stderr())
+		if code < 0 {
+			sc.Close()
+			return
+		}
 		b := make([]byte, 4)
 		binary.BigEndian.PutUint32(b, uint32(code))
 		ch.SendRequest("exit-status", false, b)
@@ -105,7 +110,7 @@ func newFakeEntry(t *testing.T, handle func(cmd string, stdin io.Reader, out, er
 							var p struct{ Cmd string }
 							ssh.Unmarshal(req.Payload, &p)
 							req.Reply(true, nil)
-							go serve(ch, p.Cmd)
+							go serve(sc, ch, p.Cmd)
 						}
 					}()
 				}

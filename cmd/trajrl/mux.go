@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/hanlinai/trajrl-cli/internal/ownerkey"
 )
@@ -36,9 +38,33 @@ func muxPath(host, key string) string {
 	return p
 }
 
-func sharedConn(p string) []string {
-	return []string{"-o", "ControlMaster=auto", "-o", `ControlPath="` + p + `"`, "-o", "ControlPersist=60",
-		"-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"}
+func joinShared(p string) []string {
+	return []string{"-o", "ControlMaster=no", "-o", `ControlPath="` + p + `"`}
+}
+
+func sharedLog(p string) string { return p + ".log" }
+
+const sharedLockWait = 10 * time.Second
+
+func startShared(ctx context.Context, p string, args []string) (shared, ok bool) {
+	if muxAlive(p) {
+		return true, true
+	}
+	unlock, locked := lockShared(ctx, p, sharedLockWait)
+	if !locked {
+		return false, true
+	}
+	defer unlock()
+	if muxAlive(p) {
+		return true, true
+	}
+	log := sharedLog(p)
+	os.WriteFile(log, nil, 0o600)
+	cmd := exec.CommandContext(ctx, "ssh", append([]string{"-E", log, "-f", "-N", "-o", "ControlMaster=auto", "-o", `ControlPath="` + p + `"`, "-o", "ControlPersist=60",
+		"-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"}, args...)...)
+	cmd.Env = append(os.Environ(), proxyLog+"="+log)
+	detach(cmd)
+	return true, cmd.Run() == nil
 }
 
 func muxAlive(p string) bool {

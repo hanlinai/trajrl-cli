@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/hanlinai/trajrl-cli/internal/ownerkey"
 	"github.com/hanlinai/trajrl-cli/internal/userverify"
@@ -44,7 +45,11 @@ func proxy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		return say("%v", err)
 	}
-	entry, err := dialEntry(c)
+	by := time.Now().Add(ownerkey.LimitedWaitMax)
+	if t, err := time.Parse(time.RFC3339Nano, os.Getenv(proxyBy)); err == nil && t.Before(by) {
+		by = t
+	}
+	entry, err := dialEntry(c, by)
 	if err != nil {
 		return say("%v", err)
 	}
@@ -68,6 +73,10 @@ func proxy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 const proxyQuiet = "TRAJRL_PROXY_QUIET"
 
 const proxyLog = "TRAJRL_PROXY_LOG"
+
+// proxyBy is when trajrl proxy stops trying the entry point again: the
+// command's time limit, for one that runs ssh with one.
+const proxyBy = "TRAJRL_PROXY_BY"
 
 // proxyUsage is proxy's usage, as the command table has it.
 const proxyUsage = "HOST PORT"

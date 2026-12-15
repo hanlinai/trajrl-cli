@@ -62,7 +62,7 @@ func newSent(e *fakeEntry) []string {
 	var n []string
 	for _, x := range execs {
 		if strings.HasPrefix(x, "new ") {
-			n = append(n, x)
+			n = append(n, withoutRequestID(x))
 		}
 	}
 	return n
@@ -124,7 +124,7 @@ func TestNewGPUConfirm(t *testing.T) {
 		t.Fatalf("CPU new: the entry point was asked %q", n)
 	}
 	execs, _ := e.seen()
-	if i := slices.Index(execs, "billing --json"); i >= 0 && i > slices.Index(execs, n[0]) {
+	if i := slices.Index(execs, "billing --json"); i >= 0 && i > slices.IndexFunc(execs, func(x string) bool { return withoutRequestID(x) == n[0] }) {
 		t.Fatalf("billing was asked for a CPU size: %q", execs)
 	}
 	sizes := 0

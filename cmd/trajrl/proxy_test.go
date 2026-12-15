@@ -221,3 +221,39 @@ func TestClientVersion(t *testing.T) {
 		t.Errorf("ClientPrefix %q", userverify.ClientPrefix)
 	}
 }
+
+func TestProxySilentSandboxEnds(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+		}
+	}()
+	e := newFakeEntry(t, func(string, io.Reader, io.Writer, io.Writer) int { return 0 })
+	e.forward = func(string, uint32) (net.Conn, error) { return net.Dial("tcp", l.Addr().String()) }
+	newHome(t, e)
+	t.Setenv(proxyLog, "")
+	defer func(w time.Duration) { userverify.GreetingWait = w }(userverify.GreetingWait)
+	userverify.GreetingWait = time.Second
+	in, w := io.Pipe()
+	defer w.Close()
+	var out, errb bytes.Buffer
+	done := make(chan int, 1)
+	go func() { done <- proxy([]string{"proxy", "web.sbx.example", "22"}, in, &out, &errb) }()
+	select {
+	case code := <-done:
+		if code != 255 || out.Len() != 0 || !strings.Contains(errb.String(), "trajrl proxy: web.sbx.example:22 sent no SSH greeting within 1s") {
+			t.Errorf("proxy to a sandbox that never greets: %d %q %q", code, out.String(), errb.String())
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("proxy to a sandbox that never greets still waits after 20s")
+	}
+}

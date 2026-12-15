@@ -245,8 +245,12 @@ func adoptPolicies(cmd string, asJSON, ask bool) {
 		}
 		switch {
 		case len(missing) == 0:
+		case os.Getenv("TRAJRL_ACCEPT_PUBLISHED") == "1":
+			if err := addPublished(missing); err != nil {
+				fail(0, "%v", err)
+			}
 		case !ask:
-			fmt.Fprintf(os.Stderr, "note: this %s carries %d published launch policies your policy directory does not have; they were not added (%s %s in a terminal asks, or %s policy add FILE)\n", prog, len(missing), prog, cmd, prog)
+			fmt.Fprintf(os.Stderr, "note: this %s carries %d published launch policies your policy directory does not have; they were not added (%s %s in a terminal asks, %s policy add FILE adds one, TRAJRL_ACCEPT_PUBLISHED=1 adds them all without asking)\n", prog, len(missing), prog, cmd, prog)
 		case yesNo(fmt.Sprintf("This %s carries %d published launch policies your policy directory does not have (new sizes or image revisions). Accept them?", prog, len(missing))):
 			if err := addPublished(missing); err != nil {
 				fail(0, "%v", err)

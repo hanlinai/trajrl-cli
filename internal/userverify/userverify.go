@@ -31,6 +31,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	mathrand "math/rand/v2"
 	"net"
 	"os"
 	"path/filepath"
@@ -165,29 +166,54 @@ func runAgain(c *ssh.Client, cmd string) ([]byte, string, error) {
 // is trajrl (ClientVersion), which the entry point requires.
 var EntryAuth func() ([]ssh.AuthMethod, error)
 
+// DialEntry is DialEntryBy with ownerkey.LimitedWaitMax to try in.
 func DialEntry(entry, entryKey string, auth []ssh.AuthMethod) (*ssh.Client, error) {
+	return DialEntryBy(entry, entryKey, auth, time.Now().Add(ownerkey.LimitedWaitMax))
+}
+
+// DialEntryBy is DialEntry that tries a connection the entry point closed
+// at the handshake again, with backoff, until by. The entry point closes
+// one right after accepting it, before any authentication, when its
+// address has its share of connections open (or failed to log in too
+// often): nothing ran, and one ends when another does. EntryAuth's ticket
+// lasts a minute and a refused connection does not use it: one is asked
+// for every 30 seconds.
+func DialEntryBy(entry, entryKey string, auth []ssh.AuthMethod, by time.Time) (*ssh.Client, error) {
 	pinned, _, _, _, err := ssh.ParseAuthorizedKey([]byte(entryKey))
 	if err != nil {
 		return nil, errors.New("the entry point's host key is needed, as the service publishes it (type and base64)")
 	}
-	if EntryAuth != nil {
-		a, err := EntryAuth()
-		if err != nil {
-			return nil, err
-		}
-		if a != nil {
-			auth = a
-		}
-	}
 	if _, _, err := net.SplitHostPort(entry); err != nil {
 		entry = net.JoinHostPort(strings.Trim(entry, "[]"), "22")
 	}
-	c, err := ssh.Dial("tcp", entry, &ssh.ClientConfig{User: "owner", Auth: auth, ClientVersion: sshClientVersion(),
-		HostKeyCallback: ssh.FixedHostKey(pinned), Timeout: 20 * time.Second})
-	if err != nil {
-		return nil, fmt.Errorf("the entry point: %w", err)
+	start, asked := time.Now(), time.Time{}
+	for try := 1; ; try++ {
+		if EntryAuth != nil && time.Since(asked) > 30*time.Second {
+			a, err := EntryAuth()
+			if err != nil {
+				return nil, err
+			}
+			if a != nil {
+				auth = a
+			}
+			asked = time.Now()
+		}
+		c, err := ssh.Dial("tcp", entry, &ssh.ClientConfig{User: "owner", Auth: auth, ClientVersion: sshClientVersion(),
+			HostKeyCallback: ssh.FixedHostKey(pinned), Timeout: 20 * time.Second})
+		var op *net.OpError
+		if err == nil {
+			return c, nil
+		}
+		if !errors.Is(err, io.EOF) && !(errors.As(err, &op) && op.Op == "read" && !op.Timeout()) {
+			return nil, fmt.Errorf("the entry point: %w", err)
+		}
+		pause := min(250*time.Millisecond<<min(try, 6), 8*time.Second)
+		pause = pause/2 + time.Duration(mathrand.Int64N(int64(pause/2)))
+		if time.Now().Add(pause).After(by) {
+			return nil, fmt.Errorf("the entry point closed the connection at the handshake %d times in %v: your address has as many connections open to it as it takes at once (or failed to log in too often); try again when some have ended (%w)", try, time.Since(start).Round(time.Second), err)
+		}
+		time.Sleep(pause)
 	}
-	return c, nil
 }
 
 // Identity is how the owner authenticates over SSH: a private key file, or

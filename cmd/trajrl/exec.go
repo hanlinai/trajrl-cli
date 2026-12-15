@@ -11,11 +11,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/hanlinai/trajrl-cli/internal/cli/clierr"
@@ -142,6 +145,9 @@ func inSandbox(ctx context.Context, c *config, name, script string, stdin io.Rea
 	defer os.Remove(log.Name())
 	os.Setenv(proxyQuiet, "1")
 	os.Setenv(proxyLog, log.Name())
+	if by, ok := ctx.Deadline(); ok {
+		os.Setenv(proxyBy, by.Add(-5*time.Second).Format(time.RFC3339Nano))
+	}
 	var mux string
 	code, err := sandboxSSHContext(ctx, c, name, &mux, []string{"-E", log.Name(), "-T"}, []string{script}, stdin, stdout, stderr)
 	if err != nil {
@@ -153,19 +159,16 @@ func inSandbox(ctx context.Context, c *config, name, script string, stdin io.Rea
 	if ctx.Err() != nil {
 		return 0, clierr.With(clierr.Transport, ctx.Err())
 	}
+	if code < 0 {
+		err := nextStep(c, name, fmt.Errorf("ssh to %s was killed before it got the exit status", name))
+		return 0, clierr.With(clierr.Code(err, clierr.Transport), err)
+	}
 	if code == 255 {
-		b, _ := os.ReadFile(log.Name())
-		var msg string
-		for _, l := range strings.SplitAfter(string(b), "\n") {
-			if strings.HasPrefix(l, prog+" proxy: ") {
-				io.WriteString(stderr, l)
-			}
-			if !strings.Contains(l, "disabling multiplexing") && !strings.Contains(l, "session request failed") {
-				msg += l
-			}
-		}
+		msg := sshSaid(log.Name(), stderr)
 		if strings.TrimSpace(msg) == "" && mux != "" && !muxAlive(mux) {
-			msg = "the connection closed"
+			if msg = sshSaid(sharedLog(mux), stderr); strings.TrimSpace(msg) == "" {
+				msg = "the connection closed"
+			}
 		}
 		if strings.TrimSpace(msg) != "" {
 			err := nextStep(c, name, fmt.Errorf("ssh to %s%s", name, said(msg)))
@@ -173,6 +176,21 @@ func inSandbox(ctx context.Context, c *config, name, script string, stdin io.Rea
 		}
 	}
 	return code, nil
+}
+
+func sshSaid(log string, stderr io.Writer) string {
+	b, _ := os.ReadFile(log)
+	var msg, proxy string
+	for _, l := range strings.SplitAfter(string(b), "\n") {
+		switch {
+		case strings.HasPrefix(l, prog+" proxy: "):
+			io.WriteString(stderr, l)
+			proxy += l
+		case !strings.Contains(l, "disabling multiplexing") && !strings.Contains(l, "session request failed"):
+			msg += l
+		}
+	}
+	return msg + proxy
 }
 
 type jsonLines struct {
@@ -383,7 +401,7 @@ func cpIn(args []string, local, name, p, mode string) int {
 		return code
 	}
 	isDir := fmt.Sprintf("is a directory: give the file's path in it, as %s:%s", name, path.Join(p, filepath.Base(local)))
-	script := fmt.Sprintf(`set -e; p=%s; if [ -d "$p" ]; then printf '%%s\n' %s >&2; exit 1; fi; d=${p%%/*}; if [ ! -d "${d:-/}" ]; then printf '%%s\n' "the directory ${d:-/} does not exist" >&2; exit 1; fi; t=$(mktemp -- "$d/.${p##*/}.trajrl-XXXXXX"); trap 'rm -f -- "$t"' EXIT; cat > "$t"; n=$(($(wc -c < "$t"))); if [ "$n" -ne %d ]; then rm -f -- "$t"; printf '%%s\n' "received $n bytes, not the file's %d: nothing was replaced" >&2; exit 1; fi; chmod %04o -- "$t"; sync -- "$t"; sha256sum < "$t"; mv -f -- "$t" "$p"; trap - EXIT`, shq(p), shq(isDir), st.Size(), st.Size(), m)
+	script := fmt.Sprintf(`set -e; p=%s; if [ -d "$p" ]; then printf '%%s\n' %s >&2; exit 1; fi; d=${p%%/*}; if [ ! -d "${d:-/}" ]; then printf '%%s\n' "the directory ${d:-/} does not exist" >&2; exit 1; fi; t=$(mktemp -- "$d/.trajrl-cp-XXXXXXXXXX"); trap 'rm -f -- "$t"' EXIT; cat > "$t"; n=$(($(wc -c < "$t"))); if [ "$n" -ne %d ]; then rm -f -- "$t"; printf '%%s\n' "received $n bytes, not the file's %d: nothing was replaced" >&2; exit 1; fi; chmod %04o -- "$t"; sync -- "$t"; sha256sum < "$t"; mv -f -- "$t" "$p"; trap - EXIT`, shq(p), shq(isDir), st.Size(), st.Size(), m)
 	h, n := sha256.New(), &counter{}
 	var out, errb bytes.Buffer
 	t0 := time.Now()
@@ -402,16 +420,51 @@ func cpIn(args []string, local, name, p, mode string) int {
 	return printCp(cpResult{Direction: "in", Path: p, Bytes: n.n})
 }
 
+type modeLine struct {
+	w    io.Writer
+	head []byte
+	done bool
+	mode os.FileMode
+	ok   bool
+}
+
+func (m *modeLine) Write(p []byte) (int, error) {
+	n := len(p)
+	if !m.done {
+		i := bytes.IndexByte(p, '\n')
+		if i < 0 {
+			m.head = append(m.head, p...)
+			return n, nil
+		}
+		m.head, m.done, p = append(m.head, p[:i]...), true, p[i+1:]
+		if v, err := strconv.ParseUint(string(m.head), 8, 32); err == nil {
+			m.mode, m.ok = os.FileMode(v).Perm(), true
+		}
+	}
+	if len(p) > 0 {
+		if _, err := m.w.Write(p); err != nil {
+			return 0, err
+		}
+	}
+	return n, nil
+}
+
 func cpOut(args []string, name, p, local string) int {
-	if st, err := os.Stat(local); local != "-" && err == nil && st.IsDir() {
+	st, err := os.Stat(local)
+	if local != "-" && err == nil && st.IsDir() {
 		return fail(clierr.Failed, "%s is a directory: give the file's path in it, as %s", local, filepath.Join(local, path.Base(p)))
 	}
+	keep := err == nil && st.Mode().IsRegular()
+	mask := umask()
 	c, code := sandboxConfig(name, args)
 	if c == nil {
 		return code
 	}
 	var w io.Writer = os.Stdout
 	var tmp *os.File
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sig := make(chan os.Signal, 1)
 	if local != "-" {
 		var err error
 		if tmp, err = os.CreateTemp(dirOf(local), ".trajrl-cp-*"); err != nil {
@@ -420,10 +473,33 @@ func cpOut(args []string, name, p, local string) int {
 		defer os.Remove(tmp.Name())
 		defer tmp.Close()
 		w = tmp
+		stop := make(chan os.Signal, 1)
+		signal.Notify(stop, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+		defer signal.Stop(stop)
+		go func() {
+			select {
+			case s := <-stop:
+				sig <- s
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
 	}
 	n := &counter{}
+	head := &modeLine{w: io.MultiWriter(w, n)}
 	var errb bytes.Buffer
-	code, err := inSandbox(context.Background(), c, name, "cat -- "+shq(p), nil, io.MultiWriter(w, n), &errb)
+	code, err = inSandbox(ctx, c, name, `printf '%s\n' "$(stat -L -c %a -- `+shq(p)+` 2>/dev/null)"; exec cat -- `+shq(p), nil, head, &errb)
+	select {
+	case s := <-sig:
+		tmp.Close()
+		os.Remove(tmp.Name())
+		signal.Reset(s)
+		if me, err := os.FindProcess(os.Getpid()); err == nil && me.Signal(s) == nil {
+			time.Sleep(10 * time.Second)
+		}
+		return fail(clierr.Failed, "%s: interrupted, nothing was written", local)
+	default:
+	}
 	if err != nil {
 		return failErr(clierr.Failed, err)
 	}
@@ -431,6 +507,13 @@ func cpOut(args []string, name, p, local string) int {
 		return cpFailed(name, p, code, &errb)
 	}
 	if tmp != nil {
+		var old os.FileMode
+		if keep {
+			old = st.Mode().Perm()
+		}
+		if err := tmp.Chmod(outMode(keep, old, head.mode, head.ok, mask, runtime.GOOS)); err != nil {
+			return fail(clierr.Failed, "%v", err)
+		}
 		if err := tmp.Close(); err != nil {
 			return fail(clierr.Failed, "%v", err)
 		}
@@ -440,6 +523,20 @@ func cpOut(args []string, name, p, local string) int {
 		fmt.Fprintf(os.Stderr, "%s:%s -> %s, %d bytes\n", name, p, local, n.n)
 	}
 	return printCp(cpResult{Direction: "out", Path: p, Bytes: n.n})
+}
+
+func outMode(keep bool, old, sent os.FileMode, sentOK bool, mask os.FileMode, goos string) os.FileMode {
+	mode := os.FileMode(0o600) &^ mask
+	switch {
+	case keep:
+		mode = old
+	case sentOK:
+		mode = sent &^ mask
+	}
+	if goos == "windows" {
+		mode |= 0o200
+	}
+	return mode
 }
 
 func dirOf(p string) string {

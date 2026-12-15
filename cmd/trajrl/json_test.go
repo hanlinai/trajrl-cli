@@ -92,7 +92,7 @@ func TestVersionJSON(t *testing.T) {
 // no TD: unlock web fails at the platform.
 func bootEntry(t *testing.T) *fakeEntry {
 	return newFakeEntry(t, func(cmd string, _ io.Reader, out, errw io.Writer) int {
-		switch cmd {
+		switch withoutRequestID(cmd) {
 		case "new web --size small":
 			fmt.Fprintln(out, "web: created")
 		case "show web --json":
@@ -169,7 +169,7 @@ func TestBootJSONFlagIsTrajrls(t *testing.T) {
 		t.Fatalf("new --json, stderr %q: %+v %v", errs, e1, err)
 	}
 	t.Logf("trajrl new web --size small --json, its stderr's last line: %s", lastLine(errs))
-	if execs, _ := e.seen(); len(execs) < 3 || execs[0] != "new web --size small" {
+	if execs, _ := e.seen(); len(execs) < 3 || withoutRequestID(execs[0]) != "new web --size small" {
 		t.Fatalf("the entry point was asked %q", execs)
 	}
 	// The entry point not there: 255.

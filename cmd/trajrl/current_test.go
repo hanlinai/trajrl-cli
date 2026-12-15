@@ -48,7 +48,7 @@ func TestNewWithoutName(t *testing.T) {
 	t.Setenv("TRAJRL_PASSPHRASE_FILE", ownerKeyFile(t, h, "a passphrase of length"))
 	out, errs, code := trajrl(t, "", "new", "--json")
 	execs, _ := e.seen()
-	if code != 1 || out != "" || len(execs) == 0 || !regexp.MustCompile(`^new box-[0-9a-f]{6}$`).MatchString(execs[0]) || !strings.Contains(lastLine(errs), `"code":1`) {
+	if code != 1 || out != "" || len(execs) == 0 || !regexp.MustCompile(`^new box-[0-9a-f]{6}$`).MatchString(withoutRequestID(execs[0])) || !strings.Contains(lastLine(errs), `"code":1`) {
 		t.Fatalf("new --json without NAME: %d %q %q, entry asked %q", code, out, errs, execs)
 	}
 	if c := current(); c != "" {

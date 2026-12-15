@@ -34,6 +34,7 @@ package keycmd
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -51,6 +52,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/term"
 
+	"github.com/hanlinai/trajrl-cli/internal/attest"
 	"github.com/hanlinai/trajrl-cli/internal/cli/clierr"
 	"github.com/hanlinai/trajrl-cli/internal/cli/policyset"
 	"github.com/hanlinai/trajrl-cli/internal/ownerkey"
@@ -137,6 +139,11 @@ type nextErr struct {
 	error
 	next string
 }
+
+const (
+	newRetries    = 3
+	newRetryPause = time.Second
+)
 
 var sandboxLimitRe = regexp.MustCompile(`sandbox limit reached: (\d+) of (\d+)\s*$`)
 
@@ -870,11 +877,11 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 		fmt.Fprintln(os.Stderr, "note: your recovery phrase has never been checked against this key file ("+ownerkey.Command("backup-check")+"). Without it, a lost key file is lost data.")
 	}
 
-	entry, err := userverify.DialEntry(o.entry, o.entryKey, id.Auth)
+	entry, err := userverify.DialEntryBy(o.entry, o.entryKey, id.Auth, time.Now().Add(o.wait))
 	if err != nil {
 		return clierr.With(clierr.Transport, err)
 	}
-	defer entry.Close()
+	defer func() { entry.Close() }()
 	domain := sandboxDomain(o, st, func() (string, error) { return ownerkey.RunEntry(entry, []string{"domain"}) })
 	if authorized == "" {
 		k := id.Used()
@@ -887,7 +894,32 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 		authorized = string(ssh.MarshalAuthorizedKey(k))
 	}
 	if isNew {
-		out, err := ownerkey.RunEntry(entry, append([]string{"new", name}, entryArgs...))
+		rid, err := st.RequestID(name, strings.Join(append(slices.DeleteFunc(slices.Clone(entryArgs), func(a string) bool { return a == "--no-wait" || a == "-no-wait" }), o.image), "\x00"))
+		if err != nil {
+			return err
+		}
+		args := append([]string{"new", name, "--request-id", rid}, entryArgs...)
+		out, err := ownerkey.RunEntry(entry, args)
+		for try := 1; ; try++ {
+			if err != nil && strings.Contains(err.Error(), "flag provided but not defined: -request-id") {
+				args = append([]string{"new", name}, entryArgs...)
+				out, err = ownerkey.RunEntry(entry, args)
+				break
+			}
+			if !ownerkey.NoAnswer(err) || try > newRetries {
+				break
+			}
+			fmt.Fprintf(os.Stderr, "the answer to new %s was lost (%v); asking again for the same sandbox\n", name, err)
+			time.Sleep(time.Duration(try) * newRetryPause)
+			c, derr := userverify.DialEntryBy(o.entry, o.entryKey, id.Auth, time.Now().Add(o.wait))
+			if derr != nil {
+				err = clierr.With(clierr.Transport, derr)
+				break
+			}
+			entry.Close()
+			entry = c
+			out, err = ownerkey.RunEntry(entry, args)
+		}
 		if out = withoutOwnUnlock(out, name); out != "" {
 			fmt.Fprintln(os.Stderr, out) // filtered: no escape sequences
 		}
@@ -929,6 +961,8 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 	}
 	// A recovered copy's notice is read and confirmed first (recovered.go).
 	rc := recoveredCheck{accept: o.acceptRecovered, tty: isTerminal(), ask: readLine, errw: os.Stderr}
+	fetch := func() <-chan *beforeKey { return fetchBeforeKey(entry, o.dir, name, isNew, asked) }
+	early := fetch()
 	conn, sbID, view, err := openUnlock(entry, name, isNew, rc, o.wait)
 	if err != nil {
 		return err
@@ -938,25 +972,36 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 	sayWebNames(os.Stderr, name, names, dropped)
 	// The account's signed statement of keys (#65, keys.go), at every
 	// unlock: the TD applies it if a key it trusts signed it.
-	statement := unlockStatement(entry, o.dir, name, os.Stderr)
-	size, vcpus, memoryGiB, err := bootShape(entry, name, isNew, asked)
+	pre := <-early
+	if time.Since(pre.at) > beforeKeyFor {
+		pre = <-fetch()
+	}
+	os.Stderr.Write(pre.notes.Bytes())
+	statement := pre.statement
+	size, vcpus, memoryGiB, err := pre.size, pre.vcpus, pre.memoryGiB, pre.err
 	if err != nil {
 		conn.Close()
 		return err
 	}
 	// The production verifier and nothing else: Intel's root of trust,
-	// Intel's collateral fetched now, every TCB level required UpToDate.
+	// Intel's current collateral, every TCB level required UpToDate.
 	v, err := policyset.Verifier(pols, vcpus, memoryGiB)
 	if err != nil {
 		conn.Close()
 		return fmt.Errorf("%s was not unlocked: %w", name, err)
 	}
+	v.Collateral = attest.NewCollateralCacheIn(filepath.Join(o.dir, "collateral"), nil, 0)
 	u := &ownerkey.Unlock{Verifier: v, Master: m, State: st, Name: name, SandboxID: sbID, New: isNew, FirstBoot: o.firstBoot,
 		AuthorizedKeys: authorized, SetupScript: setup, Image: o.image, RegistryAuth: registryAuth, AcceptOlder: o.acceptOlder, AcceptNewer: o.acceptNewer, KnownHosts: o.pinHosts(name, domain),
 		WebNames: names, KeyStatement: statement, Size: size, VCPUs: vcpus, MemoryGiB: memoryGiB, AcceptShape: o.acceptShape}
 	res, err := u.Serve(conn)
 	if err == nil {
 		syncSSHPins(o, st, name, domain)
+		if isNew || o.firstBoot {
+			if err := st.DoneRequest(name); err != nil {
+				fmt.Fprintf(os.Stderr, "note: %s's request id could not be dropped from your records (%v): a later new %s would continue this sandbox instead of saying it exists\n", name, err, name)
+			}
+		}
 	}
 	report(name, res, err, o)
 	var final *sandboxView
@@ -1020,6 +1065,33 @@ func bootShape(entry *ssh.Client, name string, isNew bool, asked Asked) (size st
 	return size, vcpus, memoryGiB, nil
 }
 
+type beforeKey struct {
+	at               time.Time
+	notes            bytes.Buffer
+	statement        string
+	size             string
+	vcpus, memoryGiB int
+	err              error
+}
+
+const beforeKeyFor = time.Minute
+
+func fetchBeforeKey(entry *ssh.Client, dir, name string, isNew bool, asked Asked) <-chan *beforeKey {
+	out := make(chan *beforeKey, 1)
+	go func() {
+		b := &beforeKey{at: time.Now()}
+		shaped := make(chan struct{})
+		go func() {
+			b.size, b.vcpus, b.memoryGiB, b.err = bootShape(entry, name, isNew, asked)
+			close(shaped)
+		}()
+		b.statement = unlockStatement(entry, dir, name, &b.notes)
+		<-shaped
+		out <- b
+	}()
+	return out
+}
+
 func takesLogins(entry *ssh.Client, st *ownerkey.State, name string) (*sandboxView, string) {
 	v, err := showSandbox(entry, name)
 	if err != nil || v.State != "running" {
@@ -1053,8 +1125,13 @@ func awaitRunning(entry *ssh.Client, name, hostKey, image string, wait time.Dura
 	state := "unknown"
 	var running time.Time
 	var refused error
+	var waited *sandboxView
 	for end := began.Add(wait); ; {
-		v, err := showSandbox(entry, name)
+		v, err := waited, error(nil)
+		if v == nil {
+			v, err = showSandbox(entry, name)
+		}
+		waited = nil
 		if err == nil {
 			state = v.State
 			switch v.State {
@@ -1084,8 +1161,25 @@ func awaitRunning(entry *ssh.Client, name, hostKey, image string, wait time.Dura
 			}
 			return nil, fmt.Errorf("%s was unlocked, but did not take SSH logins within %v (it is %s)", name, wait, state)
 		}
+		if state == "starting" {
+			if waited = waitStarted(entry, name, time.Until(end)); waited != nil {
+				continue
+			}
+		}
 		time.Sleep(time.Second)
 	}
+}
+
+func waitStarted(entry *ssh.Client, name string, d time.Duration) *sandboxView {
+	out, err := ownerkey.RunEntry(entry, []string{"wait", name, "--json", "--timeout", d.Round(time.Second).String()})
+	if err != nil {
+		return nil
+	}
+	var v sandboxView
+	if json.Unmarshal([]byte(out), &v) != nil || v.State != "running" {
+		return nil
+	}
+	return &v
 }
 
 func notTakingLogins(name, image string, d time.Duration, last error) error {

@@ -21,8 +21,39 @@ const DefaultCollateralRefresh = time.Hour
 // BoundedGetter fetches from Intel PCS with retries, but gives up after 20
 // seconds. The library's default retries for two minutes, longer than a
 // guest's session is allowed to wait for its verdict.
-func BoundedGetter() trust.HTTPSGetter {
-	return &trust.RetryHTTPSGetter{Timeout: 20 * time.Second, MaxRetryDelay: 5 * time.Second, Getter: &trust.SimpleHTTPSGetter{}}
+func BoundedGetter() trust.HTTPSGetter { return boundedGetter(20*time.Second, 6*time.Second) }
+
+func boundedGetter(total, attempt time.Duration) trust.HTTPSGetter {
+	return &retryGetter{total: total, attempt: attempt, getter: &trust.SimpleHTTPSGetter{}}
+}
+
+type retryGetter struct {
+	total, attempt time.Duration
+	getter         trust.HTTPSGetter
+}
+
+func (g *retryGetter) Get(url string) (map[string][]string, []byte, error) {
+	return g.GetContext(context.Background(), url)
+}
+
+func (g *retryGetter) GetContext(ctx context.Context, url string) (map[string][]string, []byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, g.total)
+	defer cancel()
+	delay := g.attempt / 16
+	for {
+		actx, acancel := context.WithTimeout(ctx, g.attempt)
+		h, b, err := trust.GetWith(actx, g.getter, url)
+		acancel()
+		if err == nil {
+			return h, b, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, nil, fmt.Errorf("%w (last attempt: %v)", ctx.Err(), err)
+		case <-time.After(delay):
+		}
+		delay = min(2*delay, g.attempt/2)
+	}
 }
 
 // CollateralCache keeps Intel's collateral responses (TCB info, QE identity,
@@ -40,7 +71,8 @@ func BoundedGetter() trust.HTTPSGetter {
 //     nextUpdate: the cached response is used;
 //   - after refresh, before nextUpdate: it is fetched again; if Intel cannot
 //     be reached, the cached response, still within the validity Intel gave
-//     it, is used and the failure counted;
+//     it, is used and the failure counted, except in a cache kept in a
+//     directory (the owner's), which then fails;
 //   - at or after nextUpdate the response is stale: it is dropped and fetched
 //     again, and if that fails the fetch fails and with it the verification.
 //     A stale response is never served.
@@ -57,20 +89,31 @@ type CollateralCache struct {
 	upstream trust.HTTPSGetter
 	refresh  time.Duration
 	errors   atomic.Uint64
+	dir      string
 
 	mu      sync.Mutex
 	entries map[string]*cacheEntry
+	pending map[string]*cacheEntry
 }
 
 type cacheEntry struct {
-	// mu serialises fetches of one URL, so a burst of boots asks Intel once.
-	mu         sync.Mutex
+	lock       chan struct{}
 	header     map[string][]string
 	body       []byte
 	fetched    time.Time
 	nextUpdate time.Time
 	retryAt    time.Time // after a failed refresh: do not ask Intel before this
 	valid      bool
+
+	waiters int
+	fetches atomic.Uint64
+	last    fetchResult
+}
+
+type fetchResult struct {
+	header map[string][]string
+	body   []byte
+	err    error
 }
 
 const (
@@ -88,7 +131,13 @@ func NewCollateralCache(upstream trust.HTTPSGetter, refresh time.Duration) *Coll
 	if refresh <= 0 {
 		refresh = DefaultCollateralRefresh
 	}
-	return &CollateralCache{upstream: upstream, refresh: refresh, entries: map[string]*cacheEntry{}}
+	return &CollateralCache{upstream: upstream, refresh: refresh, entries: map[string]*cacheEntry{}, pending: map[string]*cacheEntry{}}
+}
+
+func NewCollateralCacheIn(dir string, upstream trust.HTTPSGetter, refresh time.Duration) *CollateralCache {
+	c := NewCollateralCache(upstream, refresh)
+	c.dir = dir
+	return c
 }
 
 // FetchErrors is the number of failed fetches from Intel PCS so far.
@@ -114,15 +163,25 @@ func (v *cacheView) GetContext(ctx context.Context, url string) (map[string][]st
 	return v.c.get(ctx, url, v.now())
 }
 
-// entry returns the URL's entry; a new one is not in the map until a fetch
-// for it produced something worth keeping (keep).
-func (c *CollateralCache) entry(url string) *cacheEntry {
+func (c *CollateralCache) entry(url string) (*cacheEntry, func()) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if e := c.entries[url]; e != nil {
-		return e
+		return e, func() {}
 	}
-	return &cacheEntry{}
+	e := c.pending[url]
+	if e == nil {
+		e = &cacheEntry{lock: make(chan struct{}, 1)}
+		c.pending[url] = e
+	}
+	e.waiters++
+	return e, func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if e.waiters--; e.waiters == 0 && c.pending[url] == e {
+			delete(c.pending, url)
+		}
+	}
 }
 
 // keep puts an entry in the map, if there is room.
@@ -135,18 +194,73 @@ func (c *CollateralCache) keep(url string, e *cacheEntry) {
 }
 
 func (c *CollateralCache) get(ctx context.Context, url string, now time.Time) (map[string][]string, []byte, error) {
-	e := c.entry(url)
-	e.mu.Lock()
-	defer e.mu.Unlock()
+	e, done := c.entry(url)
+	defer done()
+	seen := e.fetches.Load()
+	select {
+	case e.lock <- struct{}{}:
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	}
+	defer func() { <-e.lock }()
 	if e.valid && !now.Before(e.nextUpdate) {
 		e.valid, e.header, e.body = false, nil, nil // stale: never served again
 	}
-	if e.valid && (now.Before(e.fetched.Add(c.refresh)) || now.Before(e.retryAt)) {
+	if c.fresh(e, now) {
 		return e.header, e.body, nil
 	}
+	if e.fetches.Load() != seen {
+		if e.last.err != nil {
+			c.sharedFailure(ctx)
+		}
+		return e.last.header, e.last.body, e.last.err
+	}
+	var disk *diskEntry
+	if c.dir != "" {
+		waited := time.Now()
+		var err error
+		if disk, err = c.openDisk(ctx, url); err != nil {
+			return nil, nil, err
+		}
+		if disk != nil {
+			defer disk.close()
+			failedAt := disk.load(url, e, now)
+			if c.fresh(e, now) {
+				c.keep(url, e)
+				return e.header, e.body, nil
+			}
+			if failedAt.After(waited) {
+				c.sharedFailure(ctx)
+				return nil, nil, fmt.Errorf("could not reach Intel PCS for collateral %s (another verification on this machine just failed to), and no copy fetched within the last %v is cached", url, c.refresh)
+			}
+		}
+	}
+	h, b, err := c.fetch(ctx, e, url, now)
+	e.last = fetchResult{h, b, err}
+	e.fetches.Add(1)
+	if disk != nil {
+		disk.store(url, e, err != nil)
+	}
+	return h, b, err
+}
+
+func (c *CollateralCache) sharedFailure(ctx context.Context) {
+	if u, ok := c.upstream.(interface{ SharedFailure(context.Context) }); ok {
+		u.SharedFailure(ctx)
+	}
+}
+
+func (c *CollateralCache) fresh(e *cacheEntry, now time.Time) bool {
+	return e.valid && (now.Before(e.fetched.Add(c.refresh)) || c.dir == "" && now.Before(e.retryAt))
+}
+
+func (c *CollateralCache) fetch(ctx context.Context, e *cacheEntry, url string, now time.Time) (map[string][]string, []byte, error) {
 	h, b, err := trust.GetWith(ctx, c.upstream, url)
 	if err != nil {
 		c.errors.Add(1)
+		if c.dir != "" {
+			return nil, nil, fmt.Errorf("could not reach Intel PCS for collateral %s, and no copy fetched within the last %v is cached: %w", url, c.refresh, err)
+		}
 		if e.valid {
 			e.retryAt = now.Add(retryAfter)
 			return e.header, e.body, nil // past refresh, within Intel's validity
@@ -155,7 +269,6 @@ func (c *CollateralCache) get(ctx context.Context, url string, now time.Time) (m
 	}
 	next, ok := nextUpdate(b)
 	if !ok || !now.Before(next) {
-		// Not cacheable: handed on as fetched, for the library to judge.
 		e.valid, e.header, e.body = false, nil, nil
 		return h, b, nil
 	}

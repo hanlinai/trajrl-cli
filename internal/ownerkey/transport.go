@@ -350,10 +350,19 @@ func RunEntryInput(entry *ssh.Client, args []string, input []byte) (string, erro
 	}
 }
 
+func NoAnswer(err error) bool {
+	var n noAnswer
+	return errors.As(err, &n)
+}
+
+type noAnswer struct{ error }
+
+func (n noAnswer) Unwrap() error { return n.error }
+
 func runEntryInput(entry *ssh.Client, args []string, input []byte) (string, time.Duration, error) {
 	sess, err := entry.NewSession()
 	if err != nil {
-		return "", 0, err
+		return "", 0, noAnswer{err}
 	}
 	defer sess.Close()
 	errb := &limitedBuffer{max: 4 << 10}
@@ -364,10 +373,14 @@ func runEntryInput(entry *ssh.Client, args []string, input []byte) (string, time
 	}
 	if err := sess.Run(strings.Join(args, " ")); err != nil {
 		again, _ := LimitedWait(exitStatus(err), errb.String())
+		e := fmt.Errorf("%s: %w", args[0], err)
 		if msg := errb.String(); msg != "" {
-			return outb.String(), again, fmt.Errorf("%s: %s", args[0], strings.TrimPrefix(msg, args[0]+": "))
+			e = fmt.Errorf("%s: %s", args[0], strings.TrimPrefix(msg, args[0]+": "))
 		}
-		return outb.String(), again, fmt.Errorf("%s: %w", args[0], err)
+		if exitStatus(err) < 0 {
+			e = noAnswer{e}
+		}
+		return outb.String(), again, e
 	}
 	return outb.String(), 0, nil
 }

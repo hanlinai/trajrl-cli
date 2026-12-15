@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/hanlinai/trajrl-cli/internal/cli/keycmd"
@@ -144,12 +145,7 @@ func sandboxSSHContext(ctx context.Context, c *config, name string, mux *string,
 		return 0, err
 	}
 	f.Close()
-	argv := append([]string(nil), opts...)
-	if mux != nil {
-		if *mux = muxPath(host, key); *mux != "" {
-			argv = append(argv, sharedConn(*mux)...)
-		}
-	}
+	var argv []string
 	// The key trajrl setup saved (-i, or the one it found): ssh would
 	// otherwise offer only its own defaults, which are another key when
 	// setup was given one, and the sandbox would refuse the login. Without
@@ -164,7 +160,20 @@ func sandboxSSHContext(ctx context.Context, c *config, name string, mux *string,
 		argv = append(argv, "-o", "ProxyCommand="+p+" proxy %h %p")
 	}
 	argv = append(argv, "root@"+host)
-	cmd := exec.CommandContext(ctx, "ssh", append(argv, remote...)...)
+	if mux != nil {
+		if *mux = muxPath(host, key); *mux != "" {
+			shared, ok := startShared(ctx, *mux, argv)
+			if !ok {
+				return 255, nil
+			}
+			if shared {
+				opts = slices.Concat(opts, joinShared(*mux))
+			} else {
+				*mux = ""
+			}
+		}
+	}
+	cmd := exec.CommandContext(ctx, "ssh", slices.Concat(opts, argv, remote)...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 	if err := cmd.Run(); err != nil {
 		var ee *exec.ExitError
@@ -205,13 +214,14 @@ func renameCmd(args []string) int {
 		return fail(1, "%v", err)
 	}
 	r := st.ByName(old)
+	rec := recordedID(old)
 	done := false
-	if r != nil {
+	if rec != "" {
 		if out, err := entryOutput(c, "show", name, "--json"); err == nil {
 			var v struct {
 				ID string `json:"id"`
 			}
-			done = json.Unmarshal(out, &v) == nil && v.ID == r.ID
+			done = json.Unmarshal(out, &v) == nil && v.ID == rec
 		}
 	}
 	if !done {
@@ -219,11 +229,31 @@ func renameCmd(args []string) int {
 			return code
 		}
 	}
+	if rec != "" {
+		movePins(rec, name)
+	}
 	if r == nil {
 		return 0
 	}
 	keycmd.MainWith(key, keyOptions(c, false))
 	return 0
+}
+
+func movePins(id, name string) {
+	path := sbxapi.DefaultPinFile()
+	ps, err := sbxapi.LoadPins(path)
+	if err != nil {
+		return
+	}
+	for k, p := range ps.Sandboxes {
+		if p.ID == id && k != name {
+			p.Name = name
+			if err := sbxapi.RecordPin(path, p); err != nil {
+				fmt.Fprintf(os.Stderr, "%s: note: %s's pin in %s could not be moved to %s: %v\n", prog, id, path, name, err)
+			}
+			return
+		}
+	}
 }
 
 func rmCmd(args []string) int {
@@ -238,7 +268,10 @@ func rmCmd(args []string) int {
 			break
 		}
 	}
-	if onRecord(name) {
+	known := onRecord(name)
+	rec := ""
+	if known {
+		rec = recordedID(name)
 		if out, err := entryOutput(c, "show", name, "--json"); err == nil {
 			var v struct {
 				ID string `json:"id"`
@@ -248,11 +281,124 @@ func rmCmd(args []string) int {
 			}
 		}
 	}
-	code := forward(c, args, os.Stdin, os.Stdout, os.Stderr)
-	if code == 0 && id != "" {
-		forgetRemoved(c, name, id)
+	if rec != "" && id != rec {
+		if all, ok := listed(c); ok {
+			switch now := all[name]; {
+			case now == rec:
+				id = rec
+			case now != "":
+				if other := holder(all, rec); other != "" {
+					return fail(1, "%s is now another sandbox (%s); the one this machine knows by that name (%s) is %s now: nothing was removed; run trajrl rename %s %s to follow that rename here, then rm %s removes %s", name, now, rec, other, name, other, name, now)
+				}
+				forgetRemoved(c, name, rec)
+				return fail(1, "%s is now another sandbox (%s), not the one this machine knows by that name (%s): nothing was removed; run rm again to remove %s", name, now, rec, now)
+			case !holds(all, rec):
+				removedAlready(name)
+				forgetRemoved(c, name, rec)
+				return 0
+			}
+		}
 	}
+	code := forward(c, args, os.Stdin, os.Stdout, os.Stderr)
+	if code == 0 {
+		forgetRequest(name)
+	}
+	if code != 0 {
+		want := id
+		if want == "" {
+			want = rec
+		}
+		if want == "" {
+			return code
+		}
+		if all, ok := listed(c); !ok || holds(all, want) {
+			return code
+		}
+		removedAlready(name)
+		forgetRemoved(c, name, want)
+		return 0
+	}
+	if !known {
+		return code
+	}
+	if id == "" {
+		id = rec
+	}
+	if id == "" {
+		fmt.Fprintf(os.Stderr, "%s: note: %s is removed, but this machine's records of it could not be found by its name and stay in %s and %s\n", prog, name, keycmd.DefaultDir(), sbxapi.DefaultPinFile())
+		return code
+	}
+	forgetRemoved(c, name, id)
 	return code
+}
+
+func listed(c *config) (map[string]string, bool) {
+	out, err := entryOutput(c, "ls", "--json")
+	if err != nil {
+		return nil, false
+	}
+	var vs []struct {
+		Name string `json:"name"`
+		ID   string `json:"id"`
+	}
+	if json.Unmarshal(out, &vs) != nil {
+		return nil, false
+	}
+	all := map[string]string{}
+	for _, v := range vs {
+		all[v.Name] = v.ID
+	}
+	return all, true
+}
+
+func holds(all map[string]string, id string) bool {
+	return holder(all, id) != ""
+}
+
+func holder(all map[string]string, id string) string {
+	for n, x := range all {
+		if x == id {
+			return n
+		}
+	}
+	return ""
+}
+
+func forgetRequest(name string) {
+	st, err := ownerState()
+	if err == nil {
+		err = st.DoneRequest(name)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s: note: %s's request id could not be dropped from this machine's records: %v\n", prog, name, err)
+	}
+}
+
+func removedAlready(name string) {
+	forgetRequest(name)
+	if jsonMode {
+		json.NewEncoder(os.Stdout).Encode(map[string]string{"removed": name})
+		return
+	}
+	fmt.Printf("%s removed\n", name)
+}
+
+func recordedID(name string) string {
+	if st, err := ownerState(); err == nil {
+		if r := st.ByName(name); r != nil && r.ID != "" {
+			return r.ID
+		}
+	}
+	ps, err := sbxapi.LoadPins(sbxapi.DefaultPinFile())
+	if err != nil {
+		return ""
+	}
+	for k, p := range ps.Sandboxes {
+		if (k == name || p.Name == name) && p.ID != "" {
+			return p.ID
+		}
+	}
+	return ""
 }
 
 func onRecord(name string) bool {

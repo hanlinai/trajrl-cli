@@ -1,6 +1,9 @@
 package ownerkey
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -80,7 +83,8 @@ type stateDoc struct {
 	// the key file (sbxkey backup-check).
 	BackupChecked time.Time `json:"backup_checked,omitempty"`
 	// Domain is the platform's domain for sandbox names (sshpin.go).
-	Domain string `json:"domain,omitempty"`
+	Domain   string            `json:"domain,omitempty"`
+	Requests map[string]string `json:"requests,omitempty"`
 }
 
 // OpenState reads the state file at path; a missing file is an empty state.
@@ -400,6 +404,47 @@ func (s *State) BackupChecked() time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.doc.BackupChecked
+}
+
+func (s *State) RequestID(name, options string) (string, error) {
+	unlock, err := s.lock()
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	if err := s.reload(); err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(options))
+	bound := hex.EncodeToString(sum[:16])
+	if r := s.doc.Requests[name]; r != "" {
+		return r + bound, nil
+	}
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	if s.doc.Requests == nil {
+		s.doc.Requests = map[string]string{}
+	}
+	s.doc.Requests[name] = hex.EncodeToString(b)
+	return s.doc.Requests[name] + bound, s.write()
+}
+
+func (s *State) DoneRequest(name string) error {
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := s.reload(); err != nil {
+		return err
+	}
+	if _, ok := s.doc.Requests[name]; !ok {
+		return nil
+	}
+	delete(s.doc.Requests, name)
+	return s.write()
 }
 
 // MarkBackupChecked records a successful backup check.
