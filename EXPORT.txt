@@ -1,9 +1,10 @@
-Exported by release/export-owner-tools.sh from hanlinai/trajrl-api, commit babeeb5d02c13e738c2877e49b3c523a15cee030.
+Exported by release/export-owner-tools.sh from hanlinai/trajrl-api, commit 933a04949bca179303acf07c7f71971cbd1ec5b5.
 Module path: github.com/hanlinai/trajrl-cli (was tdxsandbox; import paths are the only change to the copied files).
 
 Test files not exported (they import packages of the service, not of the tools, or a test helper that does):
   cmd/trajrl/backup_test.go
   cmd/trajrl/control_test.go
+  cmd/trajrl/quoteretry_test.go
   internal/attest/broker_e2e_test.go
   internal/attest/broker_unseal_e2e_test.go
   internal/attest/custodian_e2e_test.go

@@ -963,38 +963,54 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 	rc := recoveredCheck{accept: o.acceptRecovered, tty: isTerminal(), ask: readLine, errw: os.Stderr}
 	fetch := func() <-chan *beforeKey { return fetchBeforeKey(entry, o.dir, name, isNew, asked) }
 	early := fetch()
-	conn, sbID, view, err := openUnlock(entry, name, isNew, rc, o.wait)
-	if err != nil {
-		return err
+	serve := func() (*ownerkey.Outcome, error) {
+		conn, sbID, view, err := openUnlock(entry, name, isNew, rc, o.wait)
+		if err != nil {
+			return nil, err
+		}
+		// Its web names (webnames.go), at every unlock.
+		names, dropped := webNames(name, view)
+		sayWebNames(os.Stderr, name, names, dropped)
+		// The account's signed statement of keys (#65, keys.go), at every
+		// unlock: the TD applies it if a key it trusts signed it.
+		pre := <-early
+		if time.Since(pre.at) > beforeKeyFor {
+			pre = <-fetch()
+		}
+		os.Stderr.Write(pre.notes.Bytes())
+		statement := pre.statement
+		size, vcpus, memoryGiB, err := pre.size, pre.vcpus, pre.memoryGiB, pre.err
+		if err != nil {
+			conn.Close()
+			return nil, err
+		}
+		// The production verifier and nothing else: Intel's root of trust,
+		// Intel's current collateral, every TCB level required UpToDate.
+		v, err := policyset.Verifier(pols, vcpus, memoryGiB)
+		if err != nil {
+			conn.Close()
+			return nil, fmt.Errorf("%s was not unlocked: %w", name, err)
+		}
+		v.Collateral = attest.NewCollateralCacheIn(filepath.Join(o.dir, "collateral"), nil, 0)
+		u := &ownerkey.Unlock{Verifier: v, Master: m, State: st, Name: name, SandboxID: sbID, New: isNew, FirstBoot: o.firstBoot,
+			AuthorizedKeys: authorized, SetupScript: setup, Image: o.image, RegistryAuth: registryAuth, AcceptOlder: o.acceptOlder, AcceptNewer: o.acceptNewer, KnownHosts: o.pinHosts(name, domain),
+			WebNames: names, KeyStatement: statement, Size: size, VCPUs: vcpus, MemoryGiB: memoryGiB, AcceptShape: o.acceptShape}
+		return u.Serve(conn)
 	}
-	// Its web names (webnames.go), at every unlock.
-	names, dropped := webNames(name, view)
-	sayWebNames(os.Stderr, name, names, dropped)
-	// The account's signed statement of keys (#65, keys.go), at every
-	// unlock: the TD applies it if a key it trusts signed it.
-	pre := <-early
-	if time.Since(pre.at) > beforeKeyFor {
-		pre = <-fetch()
+	res, err := serve()
+	for try := 1; ; try++ {
+		why, again := quoteFailed(entry, name, res, err)
+		if !again {
+			break
+		}
+		if try > quoteRetries {
+			err = quoteGaveUp(name, isNew, try, why, err)
+			break
+		}
+		fmt.Fprintf(os.Stderr, "%s's TD stopped before it sent its evidence: %s\nstarting %s again on its host, a new boot whose quote is checked as the first one's would have been (%d of %d)\n", name, ownerkey.Printable(why), name, try, quoteRetries)
+		early = fetch()
+		res, err = serve()
 	}
-	os.Stderr.Write(pre.notes.Bytes())
-	statement := pre.statement
-	size, vcpus, memoryGiB, err := pre.size, pre.vcpus, pre.memoryGiB, pre.err
-	if err != nil {
-		conn.Close()
-		return err
-	}
-	// The production verifier and nothing else: Intel's root of trust,
-	// Intel's current collateral, every TCB level required UpToDate.
-	v, err := policyset.Verifier(pols, vcpus, memoryGiB)
-	if err != nil {
-		conn.Close()
-		return fmt.Errorf("%s was not unlocked: %w", name, err)
-	}
-	v.Collateral = attest.NewCollateralCacheIn(filepath.Join(o.dir, "collateral"), nil, 0)
-	u := &ownerkey.Unlock{Verifier: v, Master: m, State: st, Name: name, SandboxID: sbID, New: isNew, FirstBoot: o.firstBoot,
-		AuthorizedKeys: authorized, SetupScript: setup, Image: o.image, RegistryAuth: registryAuth, AcceptOlder: o.acceptOlder, AcceptNewer: o.acceptNewer, KnownHosts: o.pinHosts(name, domain),
-		WebNames: names, KeyStatement: statement, Size: size, VCPUs: vcpus, MemoryGiB: memoryGiB, AcceptShape: o.acceptShape}
-	res, err := u.Serve(conn)
 	if err == nil {
 		syncSSHPins(o, st, name, domain)
 		if isNew || o.firstBoot {
@@ -1111,6 +1127,37 @@ func takesLogins(entry *ssh.Client, st *ownerkey.State, name string) (*sandboxVi
 		}
 		time.Sleep(time.Duration(try) * 2 * time.Second)
 	}
+}
+
+const quoteRetries = 2
+
+const quoteStopWait, quoteStopEvery = 30 * time.Second, time.Second
+
+func quoteFailed(entry *ssh.Client, name string, res *ownerkey.Outcome, err error) (string, bool) {
+	if res == nil || res.Accepted || !errors.Is(err, ownerkey.ErrTDSilent) {
+		return "", false
+	}
+	for end := time.Now().Add(quoteStopWait); ; time.Sleep(quoteStopEvery) {
+		v, err := showSandbox(entry, name)
+		switch {
+		case err != nil:
+			return "", false
+		case v.State == "failed" || v.State == "stopped":
+			return v.Reason, strings.Contains(v.Reason, "quote: ")
+		case v.State != "starting" || time.Now().After(end):
+			return "", false
+		}
+	}
+}
+
+func quoteGaveUp(name string, isNew bool, boots int, why string, err error) error {
+	err = fmt.Errorf("%s's TD stopped before it sent its evidence at each of %d boots (%w); the platform says: %s\nits host could not make a quote at any of the %d boots, and nothing was sent to it", name, boots, err, ownerkey.Printable(why), boots)
+	if isNew {
+		rm := ownerkey.Command("rm " + name + " --yes")
+		return &nextErr{fmt.Errorf("%w. Its disk holds nothing yet: remove it (%s) and make it again (%s), which may place it on another host", err, rm, ownerkey.Command("new "+name)), rm}
+	}
+	start := ownerkey.Command("start " + name)
+	return &nextErr{fmt.Errorf("%w. Its disk is on that host, so it starts only there: run %s again later", err, start), start}
 }
 
 func noWait(entryArgs []string) bool {
