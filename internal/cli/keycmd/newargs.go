@@ -23,6 +23,7 @@ var entryFlags = map[string]bool{
 	"wait": true, "no-wait": true, "name": false, "l": true, "log": true, "lines": false,
 	"direct": true, "tag": false, "rm": true, "gpu-confirmed": true, "to-restart": true,
 	"offer": false, "vcpus": false, "memory": false, "max-price": false, "request-id": false,
+	"avoid": false,
 }
 
 // seenFlag keeps every value a flag is given, in order.

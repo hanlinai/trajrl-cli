@@ -893,16 +893,20 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 		}
 		authorized = string(ssh.MarshalAuthorizedKey(k))
 	}
-	if isNew {
+	create := func(avoid []string, say bool) error {
 		rid, err := st.RequestID(name, strings.Join(append(slices.DeleteFunc(slices.Clone(entryArgs), func(a string) bool { return a == "--no-wait" || a == "-no-wait" }), o.image), "\x00"))
 		if err != nil {
 			return err
 		}
-		args := append([]string{"new", name, "--request-id", rid}, entryArgs...)
+		rest := entryArgs
+		if len(avoid) > 0 {
+			rest = append(slices.Clone(entryArgs), "--avoid", strings.Join(avoid, ","))
+		}
+		args := append([]string{"new", name, "--request-id", rid}, rest...)
 		out, err := ownerkey.RunEntry(entry, args)
 		for try := 1; ; try++ {
 			if err != nil && strings.Contains(err.Error(), "flag provided but not defined: -request-id") {
-				args = append([]string{"new", name}, entryArgs...)
+				args = append([]string{"new", name}, rest...)
 				out, err = ownerkey.RunEntry(entry, args)
 				break
 			}
@@ -920,14 +924,17 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 			entry = c
 			out, err = ownerkey.RunEntry(entry, args)
 		}
-		if out = withoutOwnUnlock(out, name); out != "" {
+		if out = withoutOwnUnlock(out, name); out != "" && say {
 			fmt.Fprintln(os.Stderr, out) // filtered: no escape sequences
 		}
 		if m := sandboxLimitRe.FindStringSubmatch(fmt.Sprint(err)); m != nil {
 			rm := ownerkey.Command("rm NAME")
 			return &nextErr{fmt.Errorf("sandbox limit reached: %s of %s, stopped ones included: remove one (%s)", m[1], m[2], rm), rm}
 		}
-		if err != nil {
+		return err
+	}
+	if isNew {
+		if err := create(nil, true); err != nil {
 			return err
 		}
 	}
@@ -997,17 +1004,45 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 			WebNames: names, KeyStatement: statement, Size: size, VCPUs: vcpus, MemoryGiB: memoryGiB, AcceptShape: o.acceptShape}
 		return u.Serve(conn)
 	}
+	remake := func(left []string) error {
+		time.Sleep(quoteCounted)
+		if _, err := ownerkey.RunEntry(entry, []string{"rm", name, "--yes"}); err != nil {
+			return fmt.Errorf("%s stopped on its quote on machine %s and could not be removed to be made on another: %w", name, left[len(left)-1], err)
+		}
+		if err := st.DoneRequest(name); err != nil {
+			return err
+		}
+		if err := create(left, false); err != nil && create(nil, false) != nil {
+			again := ownerkey.Command("new " + name)
+			return &nextErr{fmt.Errorf("%s was removed from machine %s, where its quote failed, and not made again on another machine: %w. Make it again later (%s)", name, left[len(left)-1], err, again), again}
+		}
+		return nil
+	}
 	res, err := serve()
+	var left []string
 	for try := 1; ; try++ {
-		why, again := quoteFailed(entry, name, res, err)
+		v, again := quoteFailed(entry, name, res, err)
 		if !again {
 			break
 		}
+		at := elsewhere(isNew, asked, v)
 		if try > quoteRetries {
-			err = quoteGaveUp(name, isNew, try, why, err)
+			if at != "" {
+				left = append(left, at)
+			}
+			err = quoteGaveUp(name, isNew, try, v.Reason, left, err)
 			break
 		}
-		fmt.Fprintf(os.Stderr, "%s's TD stopped before it sent its evidence: %s\nstarting %s again on its host, a new boot whose quote is checked as the first one's would have been (%d of %d)\n", name, ownerkey.Printable(why), name, try, quoteRetries)
+		if at == "" {
+			fmt.Fprintf(os.Stderr, "%s's TD stopped before it sent its evidence: %s\nstarting %s again on its host, a new boot whose quote is checked as the first one's would have been (%d of %d)\n", name, ownerkey.Printable(v.Reason), name, try, quoteRetries)
+		} else {
+			left = append(left, at)
+			fmt.Fprintf(os.Stderr, "%s's first boot stopped on its quote on machine %s: removing it and making it again on another machine (%d of %d)\n", name, at, try, quoteRetries)
+			if err = remake(left); err != nil {
+				res = nil
+				break
+			}
+		}
 		early = fetch()
 		res, err = serve()
 	}
@@ -1133,24 +1168,37 @@ const quoteRetries = 2
 
 const quoteStopWait, quoteStopEvery = 30 * time.Second, time.Second
 
-func quoteFailed(entry *ssh.Client, name string, res *ownerkey.Outcome, err error) (string, bool) {
+const quoteCounted = 2 * time.Second
+
+func quoteFailed(entry *ssh.Client, name string, res *ownerkey.Outcome, err error) (*sandboxView, bool) {
 	if res == nil || res.Accepted || !errors.Is(err, ownerkey.ErrTDSilent) {
-		return "", false
+		return nil, false
 	}
 	for end := time.Now().Add(quoteStopWait); ; time.Sleep(quoteStopEvery) {
 		v, err := showSandbox(entry, name)
 		switch {
 		case err != nil:
-			return "", false
+			return nil, false
 		case v.State == "failed" || v.State == "stopped":
-			return v.Reason, strings.Contains(v.Reason, "quote: ")
+			return v, strings.Contains(v.Reason, "quote: ")
 		case v.State != "starting" || time.Now().After(end):
-			return "", false
+			return nil, false
 		}
 	}
 }
 
-func quoteGaveUp(name string, isNew bool, boots int, why string, err error) error {
+func elsewhere(isNew bool, asked Asked, v *sandboxView) string {
+	if !isNew || asked.Offer != "" || proto.SizeGPUs(asked.Size) > 0 || v.GPUs > 0 || proto.SizeGPUs(v.Size) > 0 {
+		return ""
+	}
+	return v.Machine
+}
+
+func quoteGaveUp(name string, isNew bool, boots int, why string, machines []string, err error) error {
+	if len(machines) > 1 {
+		rm := ownerkey.Command("rm " + name + " --yes")
+		return &nextErr{fmt.Errorf("%s's TD stopped before it sent its evidence on each of the %d machines it was made on, %s (%w); the platform says: %s\nnone of them could make a quote, and nothing was sent to it. Its disk holds nothing yet: remove it (%s) and make it again later (%s)", name, len(machines), strings.Join(machines, ", "), err, ownerkey.Printable(why), rm, ownerkey.Command("new "+name)), rm}
+	}
 	err = fmt.Errorf("%s's TD stopped before it sent its evidence at each of %d boots (%w); the platform says: %s\nits host could not make a quote at any of the %d boots, and nothing was sent to it", name, boots, err, ownerkey.Printable(why), boots)
 	if isNew {
 		rm := ownerkey.Command("rm " + name + " --yes")
