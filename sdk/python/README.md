@@ -43,7 +43,7 @@ c = Client()                       # or Client(trajrl_bin=..., passphrase_file=.
 print(c.version)                   # trajrl's version
 print(c.status())                  # your sandboxes, what this machine verified, what to run next
 
-sb = c.sandboxes.create("web", size="small")   # create, verify its TD, unlock its first boot
+sb = c.sandboxes.create("web", size="2c4g")    # create, verify its TD, unlock its first boot
 sb = c.sandboxes.get("web")
 for s in c.sandboxes.list():
     print(s.name, s.state)

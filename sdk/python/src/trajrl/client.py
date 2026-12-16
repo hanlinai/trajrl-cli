@@ -86,8 +86,10 @@ class Sandboxes:
         image: Optional[str] = None,
     ) -> Sandbox:
         """trajrl new NAME --json: create it, verify its TD and unlock its
-        first boot with your disk key. size is one of the platform's sizes,
-        disk its disk in GiB, image the platform's image to boot. The
+        first boot with your disk key. size is 1c2g, 2c4g or 4c8g (vCPUs
+        and GiB of memory; None: 1c2g), placed by the platform on any machine
+        with a free slot of that size, disk its disk in GiB, image the
+        platform's image to boot. The
         Sandbox's last_boot is trajrl's answer: {"name", "state", "verified",
         "host_key_sha256", "boot"}."""
         args = ["new", check_name(name)]

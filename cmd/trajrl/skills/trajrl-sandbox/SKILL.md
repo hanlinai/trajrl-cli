@@ -48,8 +48,8 @@ The human pastes the line from the website's Settings, `trajrl setup -entry HOST
 |---|---|
 | list | `trajrl ls --json` |
 | one sandbox: state, size, `https_url`, `ssh_command` | `trajrl show NAME --json` |
-| machines on offer (each `id`, vCPUs, memory, GPUs, `per_hour`, `free`) and images there are | `trajrl offers --json`, `trajrl images --json` |
-| create (verifies the TD, unlocks the first boot) | `trajrl new NAME [--offer ID \| --vcpus N --memory GIB] [--image I]` |
+| sizes and their prices, machines on offer (each `id`, vCPUs, memory, GPUs, `per_hour`, `free`), images there are | `trajrl sizes --json`, `trajrl offers --json`, `trajrl images --json` |
+| create (verifies the TD, unlocks the first boot); the platform picks the machine | `trajrl new NAME [--size 1c2g\|2c4g\|4c8g] [--image I]` (default 1c2g) |
 | start a stopped one, or unlock one in state `waiting for its owner's key` | `trajrl start NAME`, `trajrl unlock NAME` |
 | wait until running | `trajrl wait NAME --json` |
 | stop | `trajrl stop NAME --json` |
