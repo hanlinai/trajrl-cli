@@ -31,6 +31,27 @@ func lockShared(ctx context.Context, p string, wait time.Duration) (func(), bool
 	}
 }
 
+func useShared(p string) func() {
+	f, err := os.OpenFile(p+".use", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return func() {}
+	}
+	syscall.Flock(int(f.Fd()), syscall.LOCK_SH)
+	return func() { f.Close() }
+}
+
+func aloneOnShared(p string) (func(), bool) {
+	f, err := os.OpenFile(p+".use", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, false
+	}
+	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		f.Close()
+		return nil, false
+	}
+	return func() { f.Close() }, true
+}
+
 func umask() os.FileMode {
 	m := syscall.Umask(0)
 	syscall.Umask(m)

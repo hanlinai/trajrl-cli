@@ -106,7 +106,7 @@ func TestWebNamesViewReadBeforeUnlock(t *testing.T) {
 	for _, isNew := range []bool{false, true} {
 		ev := &events{}
 		entry := fakeEntry(t, "", ev)
-		conn, _, view, err := openUnlock(entry, "web", isNew, recoveredCheck{errw: stderrTo{ev}}, 10*time.Second)
+		conn, _, view, err := openUnlock(linked(entry), "web", isNew, recoveredCheck{errw: stderrTo{ev}}, 10*time.Second)
 		if err != nil || view == nil {
 			t.Fatalf("new %v: %v %+v", isNew, err, view)
 		}
@@ -126,7 +126,7 @@ func TestWebNamesViewReadBeforeUnlock(t *testing.T) {
 	for _, isNew := range []bool{false, true} {
 		ev := &events{}
 		entry := fakeEntry(t, "", ev)
-		conn, _, _, err := openUnlock(entry, "other", isNew, recoveredCheck{errw: stderrTo{ev}}, 10*time.Second)
+		conn, _, _, err := openUnlock(linked(entry), "other", isNew, recoveredCheck{errw: stderrTo{ev}}, 10*time.Second)
 		if err == nil {
 			conn.Close()
 			t.Fatalf("new %v: no view, and the unlock went on", isNew)

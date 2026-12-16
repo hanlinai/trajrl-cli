@@ -108,10 +108,44 @@ func sandboxSSH(c *config, name string, opts, remote []string, stdin io.Reader, 
 
 // sandboxSSHContext is sandboxSSH whose ssh is killed when ctx is done.
 func sandboxSSHContext(ctx context.Context, c *config, name string, mux *string, opts, remote []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
-	if c.Domain == "" {
-		return 0, fmt.Errorf("the entry point named no domain for sandbox names: run %s setup", prog)
+	argv, host, key, done, err := sandboxArgv(c, name)
+	if err != nil {
+		return 0, err
 	}
-	key, err := verifiedHostKey(name)
+	defer done()
+	if mux != nil {
+		if *mux = muxPath(host, key); *mux != "" {
+			shared, ok := startShared(ctx, *mux, argv)
+			if !ok {
+				return 255, nil
+			}
+			if shared {
+				code, stalled, err := joinedSSH(ctx, *mux, slices.Concat(opts, argv, remote), sshLog(opts), stdin, stdout, stderr)
+				if !stalled {
+					return code, err
+				}
+				opts = slices.Concat(opts, []string{"-o", "ControlMaster=no", "-o", "ControlPath=none"})
+			}
+			*mux = ""
+		}
+	}
+	cmd := exec.CommandContext(ctx, "ssh", slices.Concat(opts, argv, remote)...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
+	if err := cmd.Run(); err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return ee.ExitCode(), nil
+		}
+		return 0, err
+	}
+	return 0, nil
+}
+
+func sandboxArgv(c *config, name string) (argv []string, host, key string, done func(), err error) {
+	if c.Domain == "" {
+		return nil, "", "", nil, fmt.Errorf("the entry point named no domain for sandbox names: run %s setup", prog)
+	}
+	key, err = verifiedHostKey(name)
 	if err != nil {
 		if k, ok := sharedHostKey(c, name); ok {
 			fmt.Fprintf(os.Stderr, "%s: %s is a sandbox shared with you: its host key is the one its owner gave you (%s), not one verified on this machine\n", prog, name, sharedHostsPath())
@@ -126,26 +160,25 @@ func sandboxSSHContext(ctx context.Context, c *config, name string, mux *string,
 	}
 	if err != nil {
 		if _, serr := entryOutput(c, "show", name, "--json"); serr != nil && strings.HasSuffix(serr.Error(), ": not found") {
-			return 0, fmt.Errorf("you have no sandbox named %s: %s ls lists yours", name, prog)
+			return nil, "", "", nil, fmt.Errorf("you have no sandbox named %s: %s ls lists yours", name, prog)
 		}
-		return 0, err
+		return nil, "", "", nil, err
 	}
-	host := name + "." + c.Domain
+	host = name + "." + c.Domain
 	line, err := ownerkey.KnownHostsLine([]string{host}, key)
 	if err != nil {
-		return 0, err
+		return nil, "", "", nil, err
 	}
 	f, err := os.CreateTemp("", "trajrl-known-hosts-")
 	if err != nil {
-		return 0, err
+		return nil, "", "", nil, err
 	}
-	defer os.Remove(f.Name())
 	if _, err := f.WriteString(line + "\n"); err != nil {
 		f.Close()
-		return 0, err
+		os.Remove(f.Name())
+		return nil, "", "", nil, err
 	}
 	f.Close()
-	var argv []string
 	// The key trajrl setup saved (-i, or the one it found): ssh would
 	// otherwise offer only its own defaults, which are another key when
 	// setup was given one, and the sandbox would refuse the login. Without
@@ -160,29 +193,7 @@ func sandboxSSHContext(ctx context.Context, c *config, name string, mux *string,
 		argv = append(argv, "-o", "ProxyCommand="+p+" proxy %h %p")
 	}
 	argv = append(argv, "root@"+host)
-	if mux != nil {
-		if *mux = muxPath(host, key); *mux != "" {
-			shared, ok := startShared(ctx, *mux, argv)
-			if !ok {
-				return 255, nil
-			}
-			if shared {
-				opts = slices.Concat(opts, joinShared(*mux))
-			} else {
-				*mux = ""
-			}
-		}
-	}
-	cmd := exec.CommandContext(ctx, "ssh", slices.Concat(opts, argv, remote)...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
-	if err := cmd.Run(); err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			return ee.ExitCode(), nil
-		}
-		return 0, err
-	}
-	return 0, nil
+	return argv, host, key, func() { os.Remove(f.Name()) }, nil
 }
 
 // renameCmd is "rename OLD NEW". If the platform's NEW is the sandbox your

@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -507,5 +508,120 @@ func TestStalledSharedConnectionStartHoldsNoOneUp(t *testing.T) {
 		t.Errorf("the second exec still waits %s after it began, behind the first's stalled connection", time.Since(secondBegan).Round(time.Second))
 		second.Process.Kill()
 		<-secondDone
+	}
+}
+
+type freezer struct{ frozen atomic.Bool }
+
+func (f *freezer) relay(dst, src net.Conn) {
+	b := make([]byte, 32<<10)
+	for {
+		n, err := src.Read(b)
+		for f.frozen.Load() {
+			time.Sleep(20 * time.Millisecond)
+		}
+		if n > 0 {
+			dst.Write(b[:n])
+		}
+		if err != nil {
+			dst.Close()
+			return
+		}
+	}
+}
+
+func frozenHome(t *testing.T) (*home, func() *freezer) {
+	h, sb, e := sharedHome(t, "running")
+	var links []*freezer
+	var mu sync.Mutex
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.forward = func(string, uint32) (net.Conn, error) {
+		c, err := net.Dial("tcp", sb.addr)
+		if err != nil {
+			return nil, err
+		}
+		a, b := net.Pipe()
+		f := &freezer{}
+		mu.Lock()
+		links = append(links, f)
+		mu.Unlock()
+		go f.relay(c, b)
+		go f.relay(b, c)
+		return a, nil
+	}
+	return h, func() *freezer {
+		mu.Lock()
+		defer mu.Unlock()
+		return links[0]
+	}
+}
+
+func TestDeadSharedConnectionGivesWayToAFreshOne(t *testing.T) {
+	h, master := frozenHome(t)
+	if first, errb := startTrajrl(t, false, "exec", "web", "--", "true"); first.Wait() != nil {
+		t.Fatalf("the first command: %s", errb)
+	}
+	master().frozen.Store(true)
+	count := filepath.Join(h.dir, "count")
+	local := bigFile(t, h.dir)
+	remote := filepath.Join(h.dir, "remote")
+	for _, args := range [][]string{
+		{"exec", "web", "--", "sh", "-c", "echo x >> " + count},
+		{"cp", local, "web:" + remote},
+		{"exec", "web", "--", "sh", "-c", "echo x >> " + count},
+	} {
+		began := time.Now()
+		cmd, errb := startTrajrl(t, false, args...)
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("%s on a dead shared connection: %v %s", args[0], err, errb)
+		}
+		if took := time.Since(began); took > 2*muxOpenWait {
+			t.Fatalf("%s took %s", args[0], took)
+		}
+	}
+	master().frozen.Store(false)
+	time.Sleep(2 * time.Second)
+	if b, _ := os.ReadFile(count); string(b) != "x\nx\n" {
+		t.Fatalf("two commands ran %d times", bytes.Count(b, []byte("x")))
+	}
+	a, _ := os.ReadFile(local)
+	b, _ := os.ReadFile(remote)
+	if !bytes.Equal(a, b) {
+		t.Fatalf("the copy differs: %d bytes, not %d", len(b), len(a))
+	}
+}
+
+func TestSlowSharedConnectionKeepsItsSessions(t *testing.T) {
+	h, link := frozenHome(t)
+	if first, errb := startTrajrl(t, false, "exec", "web", "--", "true"); first.Wait() != nil {
+		t.Fatalf("the first command: %s", errb)
+	}
+	self, _ := os.Executable()
+	var longOut, longErr bytes.Buffer
+	long := &exec.Cmd{Path: self, Args: []string{"trajrl", "exec", "web", "--", "sh", "-c", "sleep 9; echo long"}, Env: append(os.Environ(), "TRAJRL_TEST_MAIN=1"), Stdout: &longOut, Stderr: &longErr}
+	if err := long.Start(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Second)
+	master := link()
+	master.frozen.Store(true)
+	thaw := time.AfterFunc(7*time.Second, func() { master.frozen.Store(false) })
+	defer thaw.Stop()
+	count := filepath.Join(h.dir, "count")
+	began := time.Now()
+	once, onceErr := startTrajrl(t, false, "exec", "web", "--", "sh", "-c", "echo x >> "+count)
+	if err := once.Wait(); err != nil {
+		t.Fatalf("the command on a stalled shared connection: %v %s", err, onceErr)
+	}
+	if took := time.Since(began); took > 2*muxOpenWait {
+		t.Fatalf("the command took %s", took)
+	}
+	if err := long.Wait(); err != nil || longOut.String() != "long\n" {
+		t.Fatalf("the session already on the slow shared connection: %v %q %s", err, longOut.String(), longErr.String())
+	}
+	time.Sleep(2 * time.Second)
+	if b, _ := os.ReadFile(count); string(b) != "x\n" {
+		t.Fatalf("the command ran %d times", bytes.Count(b, []byte("x")))
 	}
 }

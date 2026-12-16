@@ -151,7 +151,7 @@ func tryUnlock(t *testing.T, recovered string, c recoveredCheck, isNew bool) ([]
 	ev := &events{}
 	entry := fakeEntry(t, recovered, ev)
 	c.errw = stderrTo{ev}
-	conn, id, _, err := openUnlock(entry, "web", isNew, c, 10*time.Second)
+	conn, id, _, err := openUnlock(linked(entry), "web", isNew, c, 10*time.Second)
 	if err == nil {
 		if id != recoveredTestID {
 			t.Errorf("sandbox ID %q", id)
@@ -236,7 +236,7 @@ func TestRecoveredNoneProceeds(t *testing.T) {
 func TestRecoveredShowFails(t *testing.T) {
 	ev := &events{}
 	entry := fakeEntry(t, "", ev)
-	_, _, _, err := openUnlock(entry, "db", false, recoveredCheck{accept: true, errw: io.Discard}, time.Second)
+	_, _, _, err := openUnlock(linked(entry), "db", false, recoveredCheck{accept: true, errw: io.Discard}, time.Second)
 	if err == nil || !strings.Contains(err.Error(), "before unlocking it") || index(ev.list(), "exec: unlock") >= 0 {
 		t.Fatalf("show failed: %v, %q", err, ev.list())
 	}

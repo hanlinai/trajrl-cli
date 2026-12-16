@@ -171,6 +171,8 @@ func DialEntry(entry, entryKey string, auth []ssh.AuthMethod) (*ssh.Client, erro
 	return DialEntryBy(entry, entryKey, auth, time.Now().Add(ownerkey.LimitedWaitMax))
 }
 
+const dialAgainFor = 15 * time.Second
+
 // DialEntryBy is DialEntry that tries a connection the entry point closed
 // at the handshake again, with backoff, until by. The entry point closes
 // one right after accepting it, before any authentication, when its
@@ -203,6 +205,10 @@ func DialEntryBy(entry, entryKey string, auth []ssh.AuthMethod, by time.Time) (*
 		var op *net.OpError
 		if err == nil {
 			return c, nil
+		}
+		if errors.As(err, &op) && op.Op == "dial" && time.Since(start) < dialAgainFor && time.Now().Add(time.Second).Before(by) {
+			time.Sleep(250*time.Millisecond + time.Duration(mathrand.Int64N(int64(250*time.Millisecond))))
+			continue
 		}
 		if !errors.Is(err, io.EOF) && !(errors.As(err, &op) && op.Op == "read" && !op.Timeout()) {
 			return nil, fmt.Errorf("the entry point: %w", err)

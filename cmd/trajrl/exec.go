@@ -186,7 +186,7 @@ func sshSaid(log string, stderr io.Writer) string {
 		case strings.HasPrefix(l, prog+" proxy: "):
 			io.WriteString(stderr, l)
 			proxy += l
-		case !strings.Contains(l, "disabling multiplexing") && !strings.Contains(l, "session request failed"):
+		case !strings.Contains(l, "disabling multiplexing") && !strings.Contains(l, "session request failed") && !strings.HasPrefix(l, "debug"):
 			msg += l
 		}
 	}

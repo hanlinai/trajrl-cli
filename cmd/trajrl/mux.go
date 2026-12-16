@@ -1,14 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -39,7 +43,114 @@ func muxPath(host, key string) string {
 }
 
 func joinShared(p string) []string {
-	return []string{"-o", "ControlMaster=no", "-o", `ControlPath="` + p + `"`}
+	return []string{"-o", "ControlMaster=no", "-o", `ControlPath="` + p + `"`, "-o", "LogLevel=DEBUG2"}
+}
+
+const muxOpenWait = 5 * time.Second
+
+func sshLog(opts []string) string {
+	if i := slices.Index(opts, "-E"); i >= 0 && i+1 < len(opts) {
+		return opts[i+1]
+	}
+	return ""
+}
+
+type muxLog struct{ hello, opened, direct bool }
+
+func muxSaid(log string) (m muxLog) {
+	b, _ := os.ReadFile(log)
+	m.hello = bytes.Contains(b, []byte("master version"))
+	m.opened = bytes.Contains(b, []byte("master session id"))
+	m.direct = bytes.Contains(b, []byte("disabling multiplexing")) || bytes.Contains(b, []byte("Executing proxy command"))
+	return m
+}
+
+func (m muxLog) waiting() bool { return m.hello && !m.opened && !m.direct }
+
+func joinedSSH(ctx context.Context, p string, args []string, log string, stdin io.Reader, stdout, stderr io.Writer) (code int, stalled bool, err error) {
+	os.WriteFile(log, nil, 0o600)
+	cmd := exec.CommandContext(ctx, "ssh", slices.Concat(joinShared(p), args)...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
+	var in io.WriteCloser
+	if _, ok := stdin.(*os.File); stdin != nil && !ok {
+		cmd.Stdin = nil
+		if in, err = cmd.StdinPipe(); err != nil {
+			return 0, false, err
+		}
+	}
+	copied := make(chan struct{})
+	release := func(send bool) {
+		switch {
+		case in == nil:
+			close(copied)
+		case send:
+			go func() {
+				io.Copy(in, stdin)
+				in.Close()
+				close(copied)
+			}()
+		default:
+			in.Close()
+			close(copied)
+		}
+	}
+	unuse := useShared(p)
+	defer func() { unuse() }()
+	if err := cmd.Start(); err != nil {
+		return 0, false, err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	began := time.Now()
+	kept := false
+	for {
+		select {
+		case err = <-done:
+			release(false)
+			if muxSaid(log).waiting() && ctx.Err() == nil {
+				return 0, true, nil
+			}
+			code, err = exitStatus(err)
+			return code, false, err
+		case <-tick.C:
+		}
+		m := muxSaid(log)
+		if m.opened || m.direct || !m.hello && time.Since(began) > time.Second {
+			break
+		}
+		if m.waiting() && !kept && time.Since(began) > muxOpenWait {
+			unuse()
+			alone, ok := aloneOnShared(p)
+			if kept = !ok; kept {
+				unuse = useShared(p)
+				continue
+			}
+			exec.Command("ssh", "-o", `ControlPath="`+p+`"`, "-O", "exit", "trajrl").Run()
+			alone()
+			cmd.Process.Kill()
+			release(false)
+			<-done
+			if muxSaid(log).opened {
+				return 255, false, errors.New("the shared connection stalled after the command started; it may have run, so it was not run again")
+			}
+			return 0, true, nil
+		}
+	}
+	release(true)
+	err = <-done
+	<-copied
+	code, err = exitStatus(err)
+	return code, false, err
+}
+
+func exitStatus(err error) (int, error) {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return ee.ExitCode(), nil
+	}
+	return 0, err
 }
 
 func sharedLog(p string) string { return p + ".log" }
@@ -60,11 +171,48 @@ func startShared(ctx context.Context, p string, args []string) (shared, ok bool)
 	}
 	log := sharedLog(p)
 	os.WriteFile(log, nil, 0o600)
-	cmd := exec.CommandContext(ctx, "ssh", append([]string{"-E", log, "-f", "-N", "-o", "ControlMaster=auto", "-o", `ControlPath="` + p + `"`, "-o", "ControlPersist=60",
-		"-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"}, args...)...)
+	cmd := exec.CommandContext(ctx, "ssh", append([]string{"-E", log, "-f", "-N", "-o", "ControlMaster=auto", "-o", `ControlPath="` + p + `"`, "-o", "ControlPersist=600",
+		"-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"}, args...)...)
 	cmd.Env = append(os.Environ(), proxyLog+"="+log)
 	detach(cmd)
 	return true, cmd.Run() == nil
+}
+
+const preopenName = "TRAJRL_PREOPEN"
+
+func preopen(name string) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	cmd := exec.Command(selfPath())
+	cmd.Env = append(os.Environ(), preopenName+"="+name, "TRAJRL_NO_UPDATE=1")
+	detach(cmd)
+	if cmd.Start() == nil {
+		cmd.Process.Release()
+	}
+}
+
+func preopenShared(name string) {
+	c, err := loadConfig()
+	if err != nil {
+		return
+	}
+	argv, host, key, done, err := sandboxArgv(c, name)
+	if err != nil {
+		return
+	}
+	defer done()
+	if p := muxPath(host, key); p != "" {
+		os.Setenv(proxyQuiet, "1")
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		for try := 1; try <= 3; try++ {
+			if shared, ok := startShared(ctx, p, argv); !shared || ok {
+				return
+			}
+			time.Sleep(time.Second)
+		}
+	}
 }
 
 func muxAlive(p string) bool {

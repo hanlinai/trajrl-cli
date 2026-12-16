@@ -9,7 +9,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 	"time"
+
+	"github.com/google/go-tdx-guest/pcs"
 )
 
 type diskEntry struct{ f *os.File }
@@ -98,4 +102,33 @@ func (d *diskEntry) store(url string, e *cacheEntry, failed bool) {
 	if d.f.Truncate(0) == nil {
 		d.f.WriteAt(b, 0)
 	}
+}
+
+func (c *CollateralCache) Prefetch(ctx context.Context) {
+	urls := []string{pcs.QeIdentityURL(), pcs.PckCrlURL("platform"), "https://certificates.trustedservices.intel.com/IntelSGXRootCA.der"}
+	var names []os.DirEntry
+	if c.dir != "" {
+		names, _ = os.ReadDir(c.dir)
+	}
+	for _, n := range names {
+		f, err := os.Open(filepath.Join(c.dir, n.Name()))
+		if err != nil {
+			continue
+		}
+		b, _ := io.ReadAll(io.LimitReader(f, maxDiskRecord))
+		f.Close()
+		var r diskRecord
+		if json.Unmarshal(b, &r) == nil && len(r.Body) > 0 && !slices.Contains(urls, r.URL) {
+			urls = append(urls, r.URL)
+		}
+	}
+	var wg sync.WaitGroup
+	for _, u := range urls {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			c.get(ctx, u, time.Now())
+		}()
+	}
+	wg.Wait()
 }

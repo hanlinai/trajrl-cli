@@ -30,7 +30,7 @@ import (
 )
 
 // version is trajrl's version, set here in the source (no -X at build).
-const version = "0.7.5"
+const version = "0.7.6"
 
 const prog = "trajrl"
 
@@ -82,6 +82,11 @@ var screenFlags map[string][]string
 // run is trajrl with the arguments args; it returns the exit status (the
 // old programs' code exits by itself).
 func run(args []string) int {
+	if name := os.Getenv(preopenName); name != "" {
+		os.Unsetenv(preopenName)
+		preopenShared(name)
+		return 0
+	}
 	if rehearsalScreen != nil {
 		args = rehearsalScreen(args)
 	}
@@ -246,6 +251,7 @@ func bootCmd(args []string) int {
 	// taken off them there), is trajrl's: one object on stdout.
 	o.JSON = args[0] != "known-hosts" && clierr.WantsJSON(args[1:])
 	o.Restart = restart
+	o.Up = preopen
 	if chs := checkSSHConfig(c); len(chs) > 0 && chs[0].Status != "ok" {
 		o.NoSSHConfig = true
 	}

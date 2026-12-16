@@ -35,6 +35,7 @@ package keycmd
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -186,6 +187,7 @@ type Options struct {
 	JSON        bool
 	Restart     bool
 	NoSSHConfig bool
+	Up          func(name string)
 }
 
 // options are this run's.
@@ -839,6 +841,8 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 	if err != nil {
 		return err
 	}
+	collateral := attest.NewCollateralCacheIn(filepath.Join(o.dir, "collateral"), nil, 0)
+	go collateral.Prefetch(context.Background())
 	var authorized string
 	if o.authorizedKeys != "" {
 		b, err := os.ReadFile(o.authorizedKeys)
@@ -877,12 +881,15 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 		fmt.Fprintln(os.Stderr, "note: your recovery phrase has never been checked against this key file ("+ownerkey.Command("backup-check")+"). Without it, a lost key file is lost data.")
 	}
 
-	entry, err := userverify.DialEntryBy(o.entry, o.entryKey, id.Auth, time.Now().Add(o.wait))
+	first, err := userverify.DialEntryBy(o.entry, o.entryKey, id.Auth, time.Now().Add(o.wait))
 	if err != nil {
 		return clierr.With(clierr.Transport, err)
 	}
-	defer func() { entry.Close() }()
-	domain := sandboxDomain(o, st, func() (string, error) { return ownerkey.RunEntry(entry, []string{"domain"}) })
+	entry := &entryLink{c: first, dial: func() (*ssh.Client, error) {
+		return userverify.DialEntryBy(o.entry, o.entryKey, id.Auth, time.Now().Add(relinkFor))
+	}}
+	defer entry.Close()
+	domain := sandboxDomain(o, st, func() (string, error) { return entry.run("domain") })
 	if authorized == "" {
 		k := id.Used()
 		if k == nil {
@@ -903,26 +910,24 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 			rest = append(slices.Clone(entryArgs), "--avoid", strings.Join(avoid, ","))
 		}
 		args := append([]string{"new", name, "--request-id", rid}, rest...)
-		out, err := ownerkey.RunEntry(entry, args)
+		used := entry.client()
+		out, err := ownerkey.RunEntry(used, args)
 		for try := 1; ; try++ {
 			if err != nil && strings.Contains(err.Error(), "flag provided but not defined: -request-id") {
-				args = append([]string{"new", name}, rest...)
-				out, err = ownerkey.RunEntry(entry, args)
+				out, err = entry.run(append([]string{"new", name}, rest...)...)
 				break
 			}
-			if !ownerkey.NoAnswer(err) || try > newRetries {
+			if !relinkable(err) || try > newRetries {
 				break
 			}
 			fmt.Fprintf(os.Stderr, "the answer to new %s was lost (%v); asking again for the same sandbox\n", name, err)
 			time.Sleep(time.Duration(try) * newRetryPause)
-			c, derr := userverify.DialEntryBy(o.entry, o.entryKey, id.Auth, time.Now().Add(o.wait))
-			if derr != nil {
-				err = clierr.With(clierr.Transport, derr)
+			if !entry.again(used, err) {
+				err = clierr.With(clierr.Transport, err)
 				break
 			}
-			entry.Close()
-			entry = c
-			out, err = ownerkey.RunEntry(entry, args)
+			used = entry.client()
+			out, err = ownerkey.RunEntry(used, args)
 		}
 		if out = withoutOwnUnlock(out, name); out != "" && say {
 			fmt.Fprintln(os.Stderr, out) // filtered: no escape sequences
@@ -949,9 +954,9 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 		// --to-restart: the platform stops nothing it would then refuse to
 		// start for the balance (#377). A platform from before it does not
 		// know the flag, and has no such rule: a plain stop there.
-		_, err := ownerkey.RunEntry(entry, []string{"stop", "--to-restart", name})
+		_, err := entry.run("stop", "--to-restart", name)
 		if err != nil && strings.Contains(err.Error(), "flag provided but not defined: -to-restart") {
-			_, err = ownerkey.RunEntry(entry, []string{"stop", name})
+			_, err = entry.run("stop", name)
 		}
 		if err != nil {
 			return err
@@ -960,6 +965,9 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 	if !isNew && !options.Restart {
 		if v, hostKey := takesLogins(entry, st, name); v != nil {
 			fmt.Printf("%s is running already and takes SSH logins: nothing to unlock, nothing was sent.\n", name)
+			if options.Up != nil {
+				options.Up(name)
+			}
 			if asJSON {
 				writeBootJSON(jsonOut, bootResultOf(name, &v.State, &ownerkey.Outcome{}, hostKey))
 			}
@@ -998,7 +1006,7 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 			conn.Close()
 			return nil, fmt.Errorf("%s was not unlocked: %w", name, err)
 		}
-		v.Collateral = attest.NewCollateralCacheIn(filepath.Join(o.dir, "collateral"), nil, 0)
+		v.Collateral = collateral
 		u := &ownerkey.Unlock{Verifier: v, Master: m, State: st, Name: name, SandboxID: sbID, New: isNew, FirstBoot: o.firstBoot,
 			AuthorizedKeys: authorized, SetupScript: setup, Image: o.image, RegistryAuth: registryAuth, AcceptOlder: o.acceptOlder, AcceptNewer: o.acceptNewer, KnownHosts: o.pinHosts(name, domain),
 			WebNames: names, KeyStatement: statement, Size: size, VCPUs: vcpus, MemoryGiB: memoryGiB, AcceptShape: o.acceptShape}
@@ -1006,7 +1014,7 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 	}
 	remake := func(left []string) error {
 		time.Sleep(quoteCounted)
-		if _, err := ownerkey.RunEntry(entry, []string{"rm", name, "--yes"}); err != nil {
+		if _, err := entry.run("rm", name, "--yes"); err != nil {
 			return fmt.Errorf("%s stopped on its quote on machine %s and could not be removed to be made on another: %w", name, left[len(left)-1], err)
 		}
 		if err := st.DoneRequest(name); err != nil {
@@ -1046,6 +1054,10 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 		early = fetch()
 		res, err = serve()
 	}
+	var up <-chan *sandboxView
+	if err == nil && !(isNew && noWait(entryArgs)) {
+		up = waitUp(entry, name, o.wait)
+	}
 	if err == nil {
 		syncSSHPins(o, st, name, domain)
 		if isNew || o.firstBoot {
@@ -1066,7 +1078,7 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 				image = r.Image
 			}
 		}
-		final, err = awaitRunning(entry, name, hostKey, image, o.wait, os.Stderr)
+		final, err = awaitRunning(entry, name, hostKey, image, o.wait, os.Stderr, up)
 	}
 	if err == nil && res.Mode == proto.ModeTDX {
 		// The quote at unlock is taken before the TD commits RTMR3 to the
@@ -1090,7 +1102,7 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 	return err
 }
 
-func bootShape(entry *ssh.Client, name string, isNew bool, asked Asked) (size string, vcpus, memoryGiB int, err error) {
+func bootShape(entry *entryLink, name string, isNew bool, asked Asked) (size string, vcpus, memoryGiB int, err error) {
 	view, err := showSandbox(entry, name)
 	if err != nil {
 		return "", 0, 0, fmt.Errorf("%s was not unlocked: could not read its vCPUs and memory at the platform, which its launch policy is computed from: %w", name, err)
@@ -1127,7 +1139,7 @@ type beforeKey struct {
 
 const beforeKeyFor = time.Minute
 
-func fetchBeforeKey(entry *ssh.Client, dir, name string, isNew bool, asked Asked) <-chan *beforeKey {
+func fetchBeforeKey(entry *entryLink, dir, name string, isNew bool, asked Asked) <-chan *beforeKey {
 	out := make(chan *beforeKey, 1)
 	go func() {
 		b := &beforeKey{at: time.Now()}
@@ -1136,14 +1148,14 @@ func fetchBeforeKey(entry *ssh.Client, dir, name string, isNew bool, asked Asked
 			b.size, b.vcpus, b.memoryGiB, b.err = bootShape(entry, name, isNew, asked)
 			close(shaped)
 		}()
-		b.statement = unlockStatement(entry, dir, name, &b.notes)
+		b.statement = unlockStatement(entry.client(), dir, name, &b.notes)
 		<-shaped
 		out <- b
 	}()
 	return out
 }
 
-func takesLogins(entry *ssh.Client, st *ownerkey.State, name string) (*sandboxView, string) {
+func takesLogins(entry *entryLink, st *ownerkey.State, name string) (*sandboxView, string) {
 	v, err := showSandbox(entry, name)
 	if err != nil || v.State != "running" {
 		return nil, ""
@@ -1153,7 +1165,7 @@ func takesLogins(entry *ssh.Client, st *ownerkey.State, name string) (*sandboxVi
 		hostKey = r.SSHHostKey
 	}
 	for try := 1; ; try++ {
-		err := sshHandshake(entry, name, hostKey, 10*time.Second)
+		err := sshHandshake(entry.client(), name, hostKey, 10*time.Second)
 		if err == nil {
 			return v, hostKey
 		}
@@ -1170,7 +1182,7 @@ const quoteStopWait, quoteStopEvery = 30 * time.Second, time.Second
 
 const quoteCounted = 2 * time.Second
 
-func quoteFailed(entry *ssh.Client, name string, res *ownerkey.Outcome, err error) (*sandboxView, bool) {
+func quoteFailed(entry *entryLink, name string, res *ownerkey.Outcome, err error) (*sandboxView, bool) {
 	if res == nil || res.Accepted || !errors.Is(err, ownerkey.ErrTDSilent) {
 		return nil, false
 	}
@@ -1214,13 +1226,16 @@ func noWait(entryArgs []string) bool {
 
 const sshLoginGrace = time.Minute
 
-func awaitRunning(entry *ssh.Client, name, hostKey, image string, wait time.Duration, errw io.Writer) (*sandboxView, error) {
+func awaitRunning(entry *entryLink, name, hostKey, image string, wait time.Duration, errw io.Writer, up <-chan *sandboxView) (*sandboxView, error) {
 	fmt.Fprintf(errw, "Waiting for %s to take SSH logins (up to %v)...\n", name, wait)
 	began := time.Now()
 	state := "unknown"
 	var running time.Time
 	var refused error
 	var waited *sandboxView
+	if up != nil {
+		waited = <-up
+	}
 	for end := began.Add(wait); ; {
 		v, err := waited, error(nil)
 		if v == nil {
@@ -1233,8 +1248,11 @@ func awaitRunning(entry *ssh.Client, name, hostKey, image string, wait time.Dura
 			case "running":
 				if running.IsZero() {
 					running = time.Now()
+					if options.Up != nil {
+						options.Up(name)
+					}
 				}
-				refused = sshHandshake(entry, name, hostKey, 20*time.Second)
+				refused = sshHandshake(entry.client(), name, hostKey, 20*time.Second)
 				if refused == nil {
 					fmt.Fprintf(errw, "%s takes SSH logins now (after %v).\n", name, time.Since(began).Round(time.Second))
 					return v, nil
@@ -1265,8 +1283,8 @@ func awaitRunning(entry *ssh.Client, name, hostKey, image string, wait time.Dura
 	}
 }
 
-func waitStarted(entry *ssh.Client, name string, d time.Duration) *sandboxView {
-	out, err := ownerkey.RunEntry(entry, []string{"wait", name, "--json", "--timeout", d.Round(time.Second).String()})
+func waitStarted(entry *entryLink, name string, d time.Duration) *sandboxView {
+	out, err := entry.run("wait", name, "--json", "--timeout", d.Round(time.Second).String())
 	if err != nil {
 		return nil
 	}
@@ -1275,6 +1293,35 @@ func waitStarted(entry *ssh.Client, name string, d time.Duration) *sandboxView {
 		return nil
 	}
 	return &v
+}
+
+func waitUp(entry *entryLink, name string, d time.Duration) <-chan *sandboxView {
+	up := make(chan *sandboxView, 1)
+	go func() {
+		defer close(up)
+		sess, err := entry.client().NewSession()
+		if err != nil {
+			return
+		}
+		defer sess.Close()
+		var out bytes.Buffer
+		sess.Stdout, sess.Stderr = &out, ownerWaitCut{sess}
+		sess.Run(strings.Join([]string{"wait", name, "--json", "--timeout", d.Round(time.Second).String()}, " "))
+		var v sandboxView
+		if json.Unmarshal(out.Bytes(), &v) == nil && v.State != "" {
+			up <- &v
+		}
+	}()
+	return up
+}
+
+type ownerWaitCut struct{ sess *ssh.Session }
+
+func (w ownerWaitCut) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("waiting for its owner's key")) {
+		w.sess.Close()
+	}
+	return len(p), nil
 }
 
 func notTakingLogins(name, image string, d time.Duration, last error) error {

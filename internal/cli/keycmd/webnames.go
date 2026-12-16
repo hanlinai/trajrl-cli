@@ -32,8 +32,6 @@ import (
 	"strconv"
 	"strings"
 
-	"golang.org/x/crypto/ssh"
-
 	"github.com/hanlinai/trajrl-cli/internal/ownerkey"
 	"github.com/hanlinai/trajrl-cli/internal/proto"
 )
@@ -56,8 +54,8 @@ type sandboxView struct {
 }
 
 // showSandbox reads NAME's view at the platform.
-func showSandbox(entry *ssh.Client, name string) (*sandboxView, error) {
-	out, err := ownerkey.RunEntry(entry, []string{"show", name, "--json"})
+func showSandbox(entry *entryLink, name string) (*sandboxView, error) {
+	out, err := entry.run("show", name, "--json")
 	if err != nil {
 		return nil, err
 	}

@@ -77,7 +77,7 @@ func confirmRecovered(name, notice string, c recoveredCheck) error {
 // web server without a certificate for any name until its next unlock, and
 // the tool has no other word for which names are the sandbox's. The new
 // sandbox waits for its first boot; the error says how to give it.
-func openUnlock(entry *ssh.Client, name string, isNew bool, c recoveredCheck, wait time.Duration) (net.Conn, string, *sandboxView, error) {
+func openUnlock(entry *entryLink, name string, isNew bool, c recoveredCheck, wait time.Duration) (net.Conn, string, *sandboxView, error) {
 	view, err := showSandbox(entry, name)
 	switch {
 	case err != nil && !isNew:
@@ -91,6 +91,11 @@ func openUnlock(entry *ssh.Client, name string, isNew bool, c recoveredCheck, wa
 		}
 	}
 	fmt.Fprintf(c.errw, "Waiting for %s's TD (up to %v)...\n", name, wait)
-	conn, id, err := ownerkey.OpenUnlock(entry, name, wait, c.errw)
+	var conn net.Conn
+	var id string
+	err = entry.do(func(e *ssh.Client) (err error) {
+		conn, id, err = ownerkey.OpenUnlock(e, name, wait, c.errw)
+		return err
+	})
 	return conn, id, view, err
 }

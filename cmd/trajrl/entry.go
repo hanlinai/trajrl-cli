@@ -74,6 +74,9 @@ func forwardBy(c *config, args []string, by time.Time, stdin io.Reader, stdout, 
 		held := &heldRefusal{w: stderr}
 		code, given := forwardOnce(c, args, by, in, stdout, held)
 		again, limited := ownerkey.LimitedWait(code, held.said())
+		if code == 1 && strings.HasPrefix(held.said(), restartText) {
+			again, limited = time.Second, true
+		}
 		if !limited || given || time.Now().Add(again).After(by) {
 			held.flush()
 			return code
@@ -208,6 +211,10 @@ type heldRefusal struct {
 
 const refusalText = "too many commands in a short time"
 
+const restartText = "the service is restarting; connect again"
+
+func held(s, text string) bool { return strings.HasPrefix(s, text) || strings.HasPrefix(text, s) }
+
 func (h *heldRefusal) Write(p []byte) (int, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -218,7 +225,7 @@ func (h *heldRefusal) Write(p []byte) (int, error) {
 		return h.w.Write(p)
 	}
 	h.held = append(h.held, p...)
-	if s := string(h.held); !strings.HasPrefix(s, refusalText) && !strings.HasPrefix(refusalText, s) {
+	if s := string(h.held); !held(s, refusalText) && !held(s, restartText) {
 		h.passing = true
 		if _, err := h.w.Write(h.held); err != nil {
 			return 0, err
