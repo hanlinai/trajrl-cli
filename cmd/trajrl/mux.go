@@ -180,6 +180,10 @@ func startShared(ctx context.Context, p string, args []string) (shared, ok bool)
 
 const preopenName = "TRAJRL_PREOPEN"
 
+// preopenWait is how long the connection opened while a sandbox comes up
+// waits at the entry point for the sandbox to be carried (keycmd's too).
+const preopenWait = 50 * time.Second
+
 func preopen(name string) {
 	if runtime.GOOS == "windows" {
 		return
@@ -204,6 +208,8 @@ func preopenShared(name string) {
 	defer done()
 	if p := muxPath(host, key); p != "" {
 		os.Setenv(proxyQuiet, "1")
+		os.Setenv(proxyWait, "1")
+		os.Setenv(proxyBy, time.Now().Add(preopenWait).Format(time.RFC3339Nano))
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		for try := 1; try <= 3; try++ {

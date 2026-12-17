@@ -54,12 +54,18 @@ func proxy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return say("%v", err)
 	}
 	defer entry.Close()
-	for try := 1; ; try++ {
+	waiting := os.Getenv(proxyWait) != ""
+	for try := 1; ; {
 		err = userverify.Proxy(entry, args[1], args[2], stdin, stdout)
-		if !errors.Is(err, userverify.ErrClosedEarly) || try == earlyTries {
+		if waiting && (errors.Is(err, userverify.ErrNotCarried) || errors.Is(err, userverify.ErrClosedEarly)) && time.Now().Add(proxyWaitStep).Before(by) {
+			time.Sleep(proxyWaitStep)
+			continue
+		}
+		if !errors.Is(err, userverify.ErrClosedEarly) || try >= earlyTries {
 			break
 		}
 		earlyPause(try)
+		try++
 	}
 	if err != nil {
 		if name, ok := strings.CutSuffix(args[1], "."+c.Domain); ok && errors.Is(err, userverify.ErrNotCarried) && c.Domain != "" && ownerkey.ValidName(name) && os.Getenv(proxyQuiet) == "" {
@@ -71,6 +77,14 @@ func proxy(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 }
 
 const proxyQuiet = "TRAJRL_PROXY_QUIET"
+
+// proxyWait: the sandbox is still coming up (the connection trajrl opens
+// while it waits for SSH logins): a refusal, or a connection closed before
+// SSH began, is asked again every proxyWaitStep over the same entry
+// connection until proxyBy.
+const proxyWait = "TRAJRL_PROXY_WAIT"
+
+const proxyWaitStep = 250 * time.Millisecond
 
 const proxyLog = "TRAJRL_PROXY_LOG"
 

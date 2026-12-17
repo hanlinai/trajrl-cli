@@ -1238,6 +1238,10 @@ func noWait(entryArgs []string) bool {
 
 const sshLoginGrace = time.Minute
 
+// preopenWait is how long the shared SSH connection opened as the wait for
+// SSH logins begins waits at the entry point for the sandbox (Options.Up).
+const preopenWait = 50 * time.Second
+
 func awaitRunning(entry *entryLink, name, hostKey, image string, wait time.Duration, errw io.Writer, up <-chan *sandboxView) (*sandboxView, error) {
 	fmt.Fprintf(errw, "Waiting for %s to take SSH logins (up to %v)...\n", name, wait)
 	began := time.Now()
@@ -1245,6 +1249,12 @@ func awaitRunning(entry *entryLink, name, hostKey, image string, wait time.Durat
 	var running time.Time
 	var refused error
 	var waited *sandboxView
+	// The shared SSH connection is opened now, while the sandbox comes up:
+	// it waits at the entry point until the sandbox is carried, so it is
+	// there by the time this returns. A long wait opens it again at running.
+	if options.Up != nil {
+		options.Up(name)
+	}
 	if up != nil {
 		waited = <-up
 	}
@@ -1260,7 +1270,7 @@ func awaitRunning(entry *entryLink, name, hostKey, image string, wait time.Durat
 			case "running":
 				if running.IsZero() {
 					running = time.Now()
-					if options.Up != nil {
+					if options.Up != nil && running.Sub(began) > preopenWait {
 						options.Up(name)
 					}
 				}
