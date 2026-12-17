@@ -12,6 +12,11 @@ import (
 
 var errSSHHostKeyMismatch = errors.New("the sandbox answered with an SSH host key other than the one pinned at its first boot")
 
+// errSSHHostKeyShown ends the handshake once the sandbox has signed the key
+// exchange with its host key: that is the answer, and the service request
+// and authentication after it would cost two more round trips.
+var errSSHHostKeyShown = errors.New("the sandbox showed its SSH host key")
+
 func sshHandshake(entry *ssh.Client, name, hostKey string, timeout time.Duration) error {
 	var pinned ssh.PublicKey
 	if hostKey != "" {
@@ -35,7 +40,7 @@ func sshHandshake(entry *ssh.Client, name, hostKey string, timeout time.Duration
 			return errSSHHostKeyMismatch
 		}
 		exchanged = true
-		return nil
+		return errSSHHostKeyShown
 	}}
 	if pinned != nil {
 		cfg.HostKeyAlgorithms = []string{pinned.Type()}
