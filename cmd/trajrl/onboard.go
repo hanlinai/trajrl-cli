@@ -286,10 +286,7 @@ func acceptPolicy(ask bool) bool {
 		fmt.Fprintf(os.Stderr, "A launch policy is what your machine checks a sandbox against (its Intel TDX measurements) before it hands that sandbox your disk key.\n")
 	}
 	if len(files) > 0 {
-		if ask && !yesNo(fmt.Sprintf("Accept TrajRL's published launch policies (%d, carried by this %s)?", len(files), prog)) {
-			return false
-		}
-		if err := addPublished(files); err != nil {
+		if err := adoptCarried(); err != nil {
 			fail(0, "%v", err)
 			return false
 		}

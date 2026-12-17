@@ -24,7 +24,7 @@ from .errors import (
 )
 from .sandbox import ExecEvent, ExecResult, Sandbox
 
-__version__ = "0.7.7"
+__version__ = "0.7.8"
 
 __all__ = [
     "Client",

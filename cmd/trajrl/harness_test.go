@@ -25,6 +25,16 @@ func TestMain(m *testing.M) {
 	if os.Getenv("TRAJRL_TEST_MAIN") == "1" {
 		os.Exit(run(os.Args[1:]))
 	}
+	if os.Getenv("TRAJRL_DIR") == "" {
+		d, err := os.MkdirTemp("", "trajrl-test-dir")
+		if err != nil {
+			panic(err)
+		}
+		os.Setenv("TRAJRL_DIR", d)
+		code := m.Run()
+		os.RemoveAll(d)
+		os.Exit(code)
+	}
 	os.Exit(m.Run())
 }
 

@@ -165,12 +165,12 @@ func autoUpdate(args []string) {
 		os.Unsetenv("TRAJRL_UPDATED")
 		return
 	}
-	if os.Getenv("TRAJRL_NO_UPDATE") != "" || devBuild() || len(args) == 0 ||
+	if os.Getenv("TRAJRL_NO_UPDATE") != "" || os.Getenv("TRAJRL_NO_AUTO_UPDATE") != "" || devBuild() || len(args) == 0 ||
 		slices.Contains([]string{"update", "version", "help", "proxy", "-h", "-help", "--help", "-version", "--version"}, args[0]) {
 		return
 	}
 	state := filepath.Join(dir(), "update-check")
-	if fi, err := os.Stat(state); err == nil && time.Since(fi.ModTime()) < 24*time.Hour {
+	if fi, err := os.Stat(state); err == nil && time.Since(fi.ModTime()) < time.Hour {
 		return
 	}
 	now := time.Now()
@@ -186,6 +186,10 @@ func autoUpdate(args []string) {
 		return
 	}
 	exe, err := executable()
+	if err == nil && packaged(exe) {
+		fmt.Fprintf(os.Stderr, "%s %s is out (this is %s); %s came from a package manager: update it there\n", prog, ver, version, exe)
+		return
+	}
 	if err == nil {
 		err = updateTo(exe, ver, dirURL, time.Minute)
 	}
@@ -199,6 +203,10 @@ func autoUpdate(args []string) {
 	}
 	fmt.Fprintf(os.Stderr, "%s updated %s → %s\n", prog, version, ver)
 	syscall.Exec(exe, os.Args, append(os.Environ(), "TRAJRL_UPDATED="+version))
+}
+
+func packaged(exe string) bool {
+	return strings.HasPrefix(exe, "/usr/bin/") || strings.HasPrefix(exe, "/nix/store/") || strings.Contains(exe, "/Cellar/")
 }
 
 func updateCmd(args []string) int {
@@ -223,6 +231,9 @@ func updateCmd(args []string) int {
 		exe, err := executable()
 		if err != nil {
 			return fail(clierr.Failed, "could not find this program's file: %v", err)
+		}
+		if packaged(exe) {
+			return fail(clierr.Failed, "%s %s is out (this is %s); %s came from a package manager: update it there", prog, ver, version, exe)
 		}
 		err = updateTo(exe, ver, dirURL, 5*time.Minute)
 		if errors.Is(err, errCannotWrite) {

@@ -1,14 +1,13 @@
 package main
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -102,7 +101,7 @@ func newFirst(args []string) []string {
 		os.Exit(failNext(clierr.NeedsOwner, prog+" offers", "--gpu picks a GPU machine on a terminal; without one, choose it from %s offers and give %s new [NAME] --offer ID -y. next: %s offers", prog, prog, prog))
 	}
 	ask := !yes && pick
-	newPolicies(args, ask)
+	newPolicies(args)
 	c := loadConfigOrEmpty()
 	var picked *offer
 	if gpu || ask && !chosen {
@@ -187,98 +186,93 @@ against, and refuses.
 // newPolicies, before "new" asks or does anything, sees that there is a
 // launch policy to verify the new sandbox against: one given with -policy,
 // one in the policy directory, or TrajRL's published ones that this trajrl
-// carries, which it then offers (taken without asking without a terminal,
-// with --json or with -y/--yes). Without any, new could only fail after
-// the questions, so it stops here and says why (#259). With policies in the
-// directory, carried ones of an image revision and size it already holds a
-// published policy of (another machine model) are added without asking; the other
-// missing ones only after a yes in a terminal, otherwise a note says so and
-// nothing is added.
-func newPolicies(args []string, ask bool) {
+// carries, which it adds without asking (but those removed with policy rm).
+// Without any, new could only fail after the questions, so it stops here and
+// says why (#259).
+func newPolicies(args []string) {
 	if helpAsked(args) || len(newLine(args).Own("policy")) > 0 {
 		return
 	}
-	adoptPolicies("new", clierr.WantsJSON(args[1:]), ask)
+	adoptPolicies("new", clierr.WantsJSON(args[1:]))
 }
 
-func adoptPolicies(cmd string, asJSON, ask bool) {
+func adoptPolicies(cmd string, asJSON bool) {
 	replaceRetracted()
 	files := publishedPolicies()
-	if have, _ := policies(); len(have) > 0 {
-		var missing []string
-		for _, f := range files {
-			if !slices.Contains(have, filepath.Join(policyDir(), publishedName(f))) {
-				missing = append(missing, f)
-			}
-		}
-		// The same image revision and size on another machine model, when the
-		// directory holds that revision's published policy of that size byte
-		// for byte, is the same image on other hardware: taken without
-		// asking, so that a sandbox the platform places on that hardware
-		// unlocks. A size or a revision the owner does not hold is still
-		// asked, so a "policy rm" stays removed.
-		var sameSize, shaped []string
-		missing = slices.DeleteFunc(missing, func(f string) bool {
-			if heldSize(files, f) {
-				sameSize = append(sameSize, f)
-				return true
-			}
-			if heldSuperseded(f) {
-				shaped = append(shaped, f)
-				return true
-			}
-			return false
-		})
-		if len(shaped) > 0 {
-			if err := addPublished(shaped); err != nil {
-				fmt.Fprintf(os.Stderr, "note: the published launch policy for every shape of an image you already accept could not be added: %v\n", err)
-			} else if !asJSON {
-				fmt.Fprintf(os.Stderr, "note: added the published launch policy for every shape of an image revision you already accept by size\n")
-			}
-		}
-		if len(sameSize) > 0 {
-			if err := addPublished(sameSize); err != nil {
-				fmt.Fprintf(os.Stderr, "note: the published launch policies for other hardware could not all be added: %v\n", err)
-			} else if !asJSON {
-				fmt.Fprintf(os.Stderr, "note: added %d published launch policies for other hardware of an image revision and size you already accept\n", len(sameSize))
-			}
-		}
-		switch {
-		case len(missing) == 0:
-		case os.Getenv("TRAJRL_ACCEPT_PUBLISHED") == "1":
-			if err := addPublished(missing); err != nil {
-				fail(0, "%v", err)
-			}
-		case !ask:
-			fmt.Fprintf(os.Stderr, "note: this %s carries %d published launch policies your policy directory does not have; they were not added (%s %s in a terminal asks, %s policy add FILE adds one, TRAJRL_ACCEPT_PUBLISHED=1 adds them all without asking)\n", prog, len(missing), prog, cmd, prog)
-		case yesNo(fmt.Sprintf("This %s carries %d published launch policies your policy directory does not have (new sizes or image revisions). Accept them?", prog, len(missing))):
-			if err := addPublished(missing); err != nil {
-				fail(0, "%v", err)
-			}
+	if have, _ := policies(); len(have) > 0 || len(files) > 0 {
+		if err := adoptCarried(); err != nil {
+			fmt.Fprintf(os.Stderr, "note: the published launch policies this %s carries could not all be added: %v\n", prog, err)
 		}
 		return
 	}
-	if len(files) == 0 {
-		if !asJSON {
-			fmt.Fprintf(os.Stderr, whatPolicyIs+"\n", prog)
-		}
-		what := "create"
-		if cmd != "new" {
-			what = cmd
-		}
-		os.Exit(failNext(clierr.Failed, prog+" policy add FILE", "cannot %s a sandbox yet: this %s carries none of TrajRL's published launch policies, "+
-			"because TrajRL has not published them yet; a later %s will carry them (%s version shows this one). "+
-			"If you have a policy you accept, add it with %s policy add FILE, or give -policy FILE", what, prog, prog, prog, prog))
-	}
-	if ask {
+	if !asJSON {
 		fmt.Fprintf(os.Stderr, whatPolicyIs+"\n", prog)
-		if !yesNo(fmt.Sprintf("No launch policy yet. Accept TrajRL's published policies (%d, carried by this %s)?", len(files), prog)) {
-			os.Exit(failNext(clierr.Failed, prog+" policy add FILE", "no launch policy accepted: %s needs one to verify the sandbox against; %s", cmd, noPolicy()))
+	}
+	what := "create"
+	if cmd != "new" {
+		what = cmd
+	}
+	os.Exit(failNext(clierr.Failed, prog+" policy add FILE", "cannot %s a sandbox yet: this %s carries none of TrajRL's published launch policies, "+
+		"because TrajRL has not published them yet; a later %s will carry them (%s version shows this one). "+
+		"If you have a policy you accept, add it with %s policy add FILE, or give -policy FILE", what, prog, prog, prog, prog))
+}
+
+// adoptCarried adds every launch policy this trajrl carries that the policy
+// directory lacks, but those removed with policy rm (policies-removed) and
+// those whose policy name one it holds already has (a verification refuses
+// two of one name; noted once, then kept out as if removed).
+func adoptCarried() error {
+	have, _ := policies()
+	names := map[string]string{}
+	for _, h := range have {
+		if p, err := attest.LoadPolicy(h); err == nil {
+			names[p.Name] = h
 		}
 	}
-	if err := addPublished(files); err != nil {
-		os.Exit(fail(1, "%v", err))
+	removed := removedPolicies()
+	var missing []string
+	for _, f := range publishedPolicies() {
+		n := publishedName(f)
+		if slices.Contains(have, filepath.Join(policyDir(), n)) || slices.Contains(removed, strings.TrimSuffix(n, ".json")) {
+			continue
+		}
+		var p struct{ Name string }
+		b, _ := published.ReadFile(f)
+		if json.Unmarshal(b, &p) != nil || p.Name == "" {
+			p.Name = strings.TrimSuffix(n, ".json")
+		}
+		if h, dup := names[p.Name]; dup {
+			fmt.Fprintf(os.Stderr, "note: the published launch policy %s is not added, now or later: %s has its policy name, %q\n", strings.TrimSuffix(n, ".json"), h, p.Name)
+			setRemoved(strings.TrimSuffix(n, ".json"), true)
+			continue
+		}
+		missing = append(missing, f)
 	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return addPublished(missing)
+}
+
+func removedPath() string { return filepath.Join(dir(), "policies-removed") }
+
+func removedPolicies() []string {
+	b, _ := os.ReadFile(removedPath())
+	return strings.Fields(string(b))
+}
+
+func setRemoved(name string, removed bool) error {
+	names := slices.DeleteFunc(removedPolicies(), func(n string) bool { return n == name })
+	if removed {
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		if err := os.Remove(removedPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	return os.WriteFile(removedPath(), []byte(strings.Join(names, "\n")+"\n"), 0o600)
 }
 
 func notSetUp(cfg check) string {
@@ -308,7 +302,7 @@ func bootReady(cmd string, ask bool) func(given map[string]bool, dir string) []s
 		if given["policy"] {
 			return nil
 		}
-		adoptPolicies(cmd, jsonMode, ask)
+		adoptPolicies(cmd, jsonMode)
 		pols, err := policies()
 		if err != nil {
 			os.Exit(fail(1, "%v", err))
@@ -383,58 +377,6 @@ func replaceRetracted() {
 // publishedRevision is "rev<N>" of a carried policy's path.
 func publishedRevision(f string) string {
 	return strings.SplitN(strings.TrimPrefix(f, "policies/"), "/", 2)[0]
-}
-
-// heldSize says whether the policy directory holds, under its published
-// name and byte for byte, a carried policy of f's image revision and size
-// for another machine model.
-func heldSize(carried []string, f string) bool {
-	rev, size := publishedRevision(f), path.Base(f)
-	for _, c := range carried {
-		if c == f || publishedRevision(c) != rev || path.Base(c) != size {
-			continue
-		}
-		want, err := published.ReadFile(c)
-		if err != nil {
-			continue
-		}
-		if got, err := os.ReadFile(filepath.Join(policyDir(), publishedName(c))); err == nil && bytes.Equal(got, want) {
-			return true
-		}
-	}
-	for c, sum := range superseded {
-		if publishedRevision(c) != rev || path.Base(c) != size {
-			continue
-		}
-		if got, err := os.ReadFile(filepath.Join(policyDir(), publishedName(c))); err == nil && fmt.Sprintf("%x", sha256.Sum256(got)) == sum {
-			return true
-		}
-	}
-	return false
-}
-
-// heldSuperseded says whether f is a shape policy (cpu.json) whose image
-// revision and machine model the policy directory already accepts through one
-// of the per-size files it supersedes, byte for byte.
-func heldSuperseded(f string) bool {
-	if path.Base(f) != "cpu.json" {
-		return false
-	}
-	for c, sum := range superseded {
-		if path.Dir(c) != path.Dir(f) {
-			continue
-		}
-		if got, err := os.ReadFile(filepath.Join(policyDir(), publishedName(c))); err == nil && fmt.Sprintf("%x", sha256.Sum256(got)) == sum {
-			return true
-		}
-	}
-	return false
-}
-
-var superseded = map[string]string{
-	"policies/rev17/generic/small.json":  "80ee8707e52bbcada5ca643d2d9a6392809d6cd42e042f585861821725cd804a",
-	"policies/rev17/generic/medium.json": "21075e9205a7a7039ad04edf3ed0ac54707396e197a3e53e0f6268bdca2dee87",
-	"policies/rev17/generic/large.json":  "1e3de67186ae1d1fce32d1336438883181df66bf992a81fd219a834b31d4b182",
 }
 
 func publishedName(f string) string {

@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/hanlinai/trajrl-cli/internal/cli/apicmd"
@@ -30,7 +31,7 @@ import (
 )
 
 // version is trajrl's version, set here in the source (no -X at build).
-const version = "0.7.7"
+const version = "0.7.8"
 
 const prog = "trajrl"
 
@@ -92,6 +93,11 @@ func run(args []string) int {
 	}
 	if len(args) == 0 {
 		return noArgs()
+	}
+	if have, _ := policies(); len(have) > 0 && !slices.Contains([]string{"proxy", "policy", "version", "help", "update", "-h", "-help", "--help", "-version", "--version"}, args[0]) {
+		if err := adoptCarried(); err != nil {
+			fmt.Fprintf(os.Stderr, "note: the published launch policies this %s carries could not all be added: %v\n", prog, err)
+		}
 	}
 	switch args[0] {
 	case "-h", "-help", "--help":

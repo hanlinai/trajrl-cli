@@ -230,6 +230,7 @@ func policyCmd(args []string) int {
 		if err := os.WriteFile(dst, b, 0o600); err != nil {
 			return fail(1, "%v", err)
 		}
+		setRemoved(name, false)
 		fmt.Printf("%s added: %s. Without -policy, start, unlock, new and verify accept it.\n", name, dst)
 		return 0
 	case "for":
@@ -273,6 +274,9 @@ func policyCmd(args []string) int {
 		}
 		if err := os.Remove(filepath.Join(policyDir(), name+".json")); err != nil {
 			return fail(1, "%v", err)
+		}
+		if err := setRemoved(name, true); err != nil {
+			return fail(1, "%s was removed, but trajrl could not note it, so a published policy of that name comes back: %v", name, err)
 		}
 		fmt.Printf("%s removed from the policy directory.\n", name)
 		return 0
