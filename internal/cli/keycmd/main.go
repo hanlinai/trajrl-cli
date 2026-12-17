@@ -962,8 +962,13 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 			return err
 		}
 	}
+	// seen: the view takesLogins read just now, for the first unlock's
+	// own look at the sandbox (openUnlock, bootShape) instead of asking again.
+	var seen *sandboxView
 	if !isNew && !options.Restart {
-		if v, hostKey := takesLogins(entry, st, name); v != nil {
+		v, hostKey, read := takesLogins(entry, st, name)
+		seen = read
+		if v != nil {
 			fmt.Printf("%s is running already and takes SSH logins: nothing to unlock, nothing was sent.\n", name)
 			if options.Up != nil {
 				options.Up(name)
@@ -976,10 +981,12 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 	}
 	// A recovered copy's notice is read and confirmed first (recovered.go).
 	rc := recoveredCheck{accept: o.acceptRecovered, tty: isTerminal(), ask: readLine, errw: os.Stderr}
-	fetch := func() <-chan *beforeKey { return fetchBeforeKey(entry, o.dir, name, isNew, asked) }
-	early := fetch()
+	fetch := func() <-chan *beforeKey { return fetchBeforeKey(entry, o.dir, name, isNew, asked, nil) }
+	early := fetchBeforeKey(entry, o.dir, name, isNew, asked, seen)
 	serve := func() (*ownerkey.Outcome, error) {
-		conn, sbID, view, err := openUnlock(entry, name, isNew, rc, o.wait)
+		read := seen
+		seen = nil
+		conn, sbID, view, err := openUnlockSeen(entry, name, isNew, rc, o.wait, read)
 		if err != nil {
 			return nil, err
 		}
@@ -1102,8 +1109,11 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 	return err
 }
 
-func bootShape(entry *entryLink, name string, isNew bool, asked Asked) (size string, vcpus, memoryGiB int, err error) {
-	view, err := showSandbox(entry, name)
+func bootShape(entry *entryLink, name string, isNew bool, asked Asked, seen *sandboxView) (size string, vcpus, memoryGiB int, err error) {
+	view := seen
+	if view == nil {
+		view, err = showSandbox(entry, name)
+	}
 	if err != nil {
 		return "", 0, 0, fmt.Errorf("%s was not unlocked: could not read its vCPUs and memory at the platform, which its launch policy is computed from: %w", name, err)
 	}
@@ -1139,13 +1149,13 @@ type beforeKey struct {
 
 const beforeKeyFor = time.Minute
 
-func fetchBeforeKey(entry *entryLink, dir, name string, isNew bool, asked Asked) <-chan *beforeKey {
+func fetchBeforeKey(entry *entryLink, dir, name string, isNew bool, asked Asked, seen *sandboxView) <-chan *beforeKey {
 	out := make(chan *beforeKey, 1)
 	go func() {
 		b := &beforeKey{at: time.Now()}
 		shaped := make(chan struct{})
 		go func() {
-			b.size, b.vcpus, b.memoryGiB, b.err = bootShape(entry, name, isNew, asked)
+			b.size, b.vcpus, b.memoryGiB, b.err = bootShape(entry, name, isNew, asked, seen)
 			close(shaped)
 		}()
 		b.statement = unlockStatement(entry.client(), dir, name, &b.notes)
@@ -1155,22 +1165,24 @@ func fetchBeforeKey(entry *entryLink, dir, name string, isNew bool, asked Asked)
 	return out
 }
 
-func takesLogins(entry *entryLink, st *ownerkey.State, name string) (*sandboxView, string) {
+func takesLogins(entry *entryLink, st *ownerkey.State, name string) (running *sandboxView, hostKey string, read *sandboxView) {
 	v, err := showSandbox(entry, name)
-	if err != nil || v.State != "running" {
-		return nil, ""
+	if err != nil {
+		return nil, "", nil
 	}
-	hostKey := ""
+	if v.State != "running" {
+		return nil, "", v
+	}
 	if r := st.ByName(name); r != nil {
 		hostKey = r.SSHHostKey
 	}
 	for try := 1; ; try++ {
 		err := sshHandshake(entry.client(), name, hostKey, 10*time.Second)
 		if err == nil {
-			return v, hostKey
+			return v, hostKey, v
 		}
 		if errors.Is(err, errSSHHostKeyMismatch) || try == 4 {
-			return nil, ""
+			return nil, "", nil
 		}
 		time.Sleep(time.Duration(try) * 2 * time.Second)
 	}

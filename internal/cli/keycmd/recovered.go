@@ -78,7 +78,16 @@ func confirmRecovered(name, notice string, c recoveredCheck) error {
 // the tool has no other word for which names are the sandbox's. The new
 // sandbox waits for its first boot; the error says how to give it.
 func openUnlock(entry *entryLink, name string, isNew bool, c recoveredCheck, wait time.Duration) (net.Conn, string, *sandboxView, error) {
-	view, err := showSandbox(entry, name)
+	return openUnlockSeen(entry, name, isNew, c, wait, nil)
+}
+
+// openUnlockSeen is openUnlock with NAME's view read a moment before (seen),
+// if there is one, instead of reading it again.
+func openUnlockSeen(entry *entryLink, name string, isNew bool, c recoveredCheck, wait time.Duration, seen *sandboxView) (net.Conn, string, *sandboxView, error) {
+	view, err := seen, error(nil)
+	if view == nil {
+		view, err = showSandbox(entry, name)
+	}
 	switch {
 	case err != nil && !isNew:
 		return nil, "", nil, fmt.Errorf("could not read %s's state at the platform before unlocking it: %w", name, err)
