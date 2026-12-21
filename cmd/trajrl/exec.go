@@ -326,10 +326,23 @@ func cpRemote(s string) (string, string, bool) {
 	if !ok || !strings.HasPrefix(p, "/") {
 		return "", "", false
 	}
-	if n == "" {
-		n = currentOrExit()
-	}
 	return n, path.Clean(p), true
+}
+
+func cpPlan(a, b, goos string) (in bool, name, p, local string, ok bool) {
+	an, ap, aok := cpRemote(a)
+	bn, bp, bok := cpRemote(b)
+	drive := goos == "windows" && len(bn) == 1 && (bn[0]|0x20 >= 'a' && bn[0]|0x20 <= 'z')
+	switch {
+	case bok && !(aok && drive):
+		if strings.HasSuffix(b, "/") {
+			bp = strings.TrimSuffix(bp, "/") + "/"
+		}
+		return true, bn, bp, a, true
+	case aok:
+		return false, an, ap, b, true
+	}
+	return false, "", "", "", false
 }
 
 func cpFailed(name, p string, code int, errb *bytes.Buffer) int {
@@ -354,16 +367,17 @@ func cpCmd(args []string) int {
 	if jsonMode && pos[1] == "-" {
 		return fail(clierr.Usage, "usage: %s cp --json NAME:/PATH LOCAL: with --json, stdout is the result, not the file", prog)
 	}
-	if name, p, ok := cpRemote(pos[1]); ok {
-		if strings.HasSuffix(pos[1], "/") {
-			p = strings.TrimSuffix(p, "/") + "/"
-		}
-		return cpIn(args, pos[0], name, p, *mode)
+	in, name, p, local, ok := cpPlan(pos[0], pos[1], runtime.GOOS)
+	if !ok {
+		return fail(clierr.Usage, "one of the two must be NAME:/PATH")
 	}
-	if name, p, ok := cpRemote(pos[0]); ok {
-		return cpOut(args, name, p, pos[1])
+	if name == "" {
+		name = currentOrExit()
 	}
-	return fail(clierr.Usage, "one of the two must be NAME:/PATH")
+	if in {
+		return cpIn(args, local, name, p, *mode)
+	}
+	return cpOut(args, name, p, local)
 }
 
 func printCp(r cpResult) int {

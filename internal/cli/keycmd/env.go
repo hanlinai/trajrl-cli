@@ -32,8 +32,9 @@ const (
 var envKeyRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
 
 // parseEnv checks -env arguments. A key matches envKeyRE; a value is
-// printable ASCII without '"', '\', '$', '`' (so that neither /etc/environment
-// nor systemd's DefaultEnvironment= needs escaping). At most maxEnvPairs, and
+// printable ASCII without '"', '\', '$', '`', '#' (none of them can be written
+// in both /etc/environment and systemd's DefaultEnvironment=: pam_env ends a
+// value at '#' and has no escape for it). At most maxEnvPairs, and
 // a key once. Errors name an argument by its position or its key, never its
 // value: the argument may be a secret typed in the wrong form.
 func parseEnv(args []string) ([][2]string, error) {
@@ -55,8 +56,8 @@ func parseEnv(args []string) ([][2]string, error) {
 		}
 		seen[k] = true
 		for _, c := range []byte(v) {
-			if c < 0x20 || c > 0x7e || c == '"' || c == '\\' || c == '$' || c == '`' {
-				return nil, fmt.Errorf("-env %s: the value may hold only printable ASCII characters other than \" \\ $ and `", k)
+			if c < 0x20 || c > 0x7e || c == '"' || c == '\\' || c == '$' || c == '`' || c == '#' {
+				return nil, fmt.Errorf("-env %s: the value may hold only printable ASCII characters other than \" \\ $ ` and #", k)
 			}
 		}
 		pairs = append(pairs, [2]string{k, v})
@@ -83,7 +84,7 @@ func envDropInText(pairs [][2]string) string {
 		if i > 0 {
 			b.WriteByte(' ')
 		}
-		fmt.Fprintf(&b, "\"%s=%s\"", p[0], p[1])
+		fmt.Fprintf(&b, "\"%s=%s\"", p[0], strings.ReplaceAll(p[1], "%", "%%"))
 	}
 	b.WriteString("\n")
 	return b.String()

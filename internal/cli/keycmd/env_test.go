@@ -21,7 +21,7 @@ func mustParseEnv(t *testing.T, args ...string) [][2]string {
 }
 
 func TestEnvPreludeExact(t *testing.T) {
-	pairs := mustParseEnv(t, "FOO=bar baz", "_B2=it's a=b #1", "EMPTY=")
+	pairs := mustParseEnv(t, "FOO=bar baz", "_B2=it's a=b 1%", "EMPTY=")
 	want := `#!/bin/sh
 # sbxkey -env (#75): the owner's environment variables, set at the first boot.
 set -e
@@ -29,13 +29,13 @@ umask 022
 if [ -s /etc/environment ] && [ -n "$(tail -c 1 /etc/environment)" ]; then echo >>/etc/environment; fi
 cat >>/etc/environment <<'SBXKEY_ENV'
 FOO="bar baz"
-_B2="it's a=b #1"
+_B2="it's a=b 1%"
 EMPTY=""
 SBXKEY_ENV
 mkdir -p /etc/systemd/system.conf.d
 cat >/etc/systemd/system.conf.d/50-sbx-env.conf <<'SBXKEY_ENV'
 [Manager]
-DefaultEnvironment="FOO=bar baz" "_B2=it's a=b #1" "EMPTY="
+DefaultEnvironment="FOO=bar baz" "_B2=it's a=b 1%%" "EMPTY="
 SBXKEY_ENV
 timeout 120 systemctl daemon-reexec || echo 'sbxkey -env: systemctl daemon-reexec failed; services see the variables from the next boot' >&2
 `
@@ -44,7 +44,7 @@ timeout 120 systemctl daemon-reexec || echo 'sbxkey -env: systemctl daemon-reexe
 	}
 	script := "#!/bin/bash\necho hi\n"
 	wantAll := want + `export FOO="bar baz"
-export _B2="it's a=b #1"
+export _B2="it's a=b 1%"
 export EMPTY=""
 sed '1,/^# sbxkey -env: end of prelude$/d' "$0" >/var/lib/tdx-sandbox/setup.owner
 chmod 700 /var/lib/tdx-sandbox/setup.owner
@@ -67,7 +67,7 @@ func TestEnvPreludeBashSyntax(t *testing.T) {
 	if err != nil {
 		t.Skip("no bash")
 	}
-	pairs := mustParseEnv(t, "FOO=bar baz", "_B2=it's a=b #1 ;&|<>(){}*?~!%", "EMPTY=")
+	pairs := mustParseEnv(t, "FOO=bar baz", "_B2=it's a=b 1 ;&|<>(){}*?~!%", "EMPTY=")
 	for name, text := range map[string]string{
 		"prelude":            envPrelude(pairs),
 		"prelude and script": withEnv("", pairs, "#!/bin/sh\necho hi\n"),
@@ -88,7 +88,7 @@ func TestEnvEnvironmentFileReadsBack(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("no bash")
 	}
-	vals := map[string]string{"FOO": "bar baz", "_B2": "it's a=b #1 ;&|<>(){}*?~!%", "EMPTY": ""}
+	vals := map[string]string{"FOO": "bar baz", "_B2": "it's a=b 1 ;&|<>(){}*?~!%", "EMPTY": ""}
 	pairs := mustParseEnv(t, "FOO="+vals["FOO"], "_B2="+vals["_B2"], "EMPTY=")
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "environment"), []byte(envFileText(pairs)), 0o600); err != nil {
@@ -177,6 +177,7 @@ func TestEnvRefused(t *testing.T) {
 		"value with $":       {"FOO=" + secret + "$HOME"},
 		`value with \`:       {`FOO=` + secret + `\`},
 		"value with `":       {"FOO=" + secret + "`id`"},
+		"value with #":       {"FOO=" + secret + "#1"},
 		"value with newline": {"FOO=" + secret + "\nBAR=x"},
 		"value with tab":     {"FOO=" + secret + "\t"},
 		"value not ASCII":    {"FOO=" + secret + "é"},
