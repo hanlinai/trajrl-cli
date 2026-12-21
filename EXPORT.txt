@@ -1,4 +1,4 @@
-Exported by release/export-owner-tools.sh from hanlinai/trajrl-api, commit b950b313a18112ca8370fbec11438602de32cedb.
+Exported by release/export-owner-tools.sh from hanlinai/trajrl-api, commit 78e1db7fd693cc0e531d1e3d795809629d140349.
 Module path: github.com/hanlinai/trajrl-cli (was tdxsandbox; import paths are the only change to the copied files).
 
 Test files not exported (they import packages of the service, not of the tools, or a test helper that does):

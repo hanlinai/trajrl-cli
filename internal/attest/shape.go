@@ -272,6 +272,12 @@ func shapeHOB(env string, vcpus, memoryGiB int) ([]byte, error) {
 	if vcpus < 1 || memoryGiB < 1 {
 		return nil, fmt.Errorf("a TD has at least 1 vCPU and 1 GiB of memory, not %d and %d", vcpus, memoryGiB)
 	}
+	if uint64(memoryGiB) > e.windowMax>>30 {
+		return nil, fmt.Errorf("%d GiB of memory leaves no room for devices in the TD's address space", memoryGiB)
+	}
+	if uint64(vcpus) > e.hobSize/8 {
+		return nil, fmt.Errorf("%d vCPUs do not fit in the firmware's TD HOB section of %d bytes", vcpus, e.hobSize)
+	}
 	var files [4][]byte
 	for i, name := range []string{"dsdt-head.bin", "dsdt-tail.bin", "facp.bin", "mcfg.bin"} {
 		b, err := shapeFile(env, name)

@@ -421,10 +421,15 @@ func Check(ctx context.Context, v Verifier, want Want, evidence []byte, gpu *pro
 		return nil, fmt.Errorf("the GPU verdict covers %d NVSwitch(es), and the evidence %d", len(vd.Switches), gpu.NVSwitches)
 	}
 	chip := Chip(vd.Cards[0].Model)
+	serials := map[string]int{}
 	for i, c := range vd.Cards {
 		if m := Chip(c.Model); m == "" || m != chip {
 			return nil, fmt.Errorf("NVIDIA's signed chip of GPU %d is %.40q (%s), of GPU 0 %.40q (%s): a TD's GPUs are of one model", i, c.Model, m, vd.Cards[0].Model, chip)
 		}
+		if j, seen := serials[c.Serial]; seen {
+			return nil, fmt.Errorf("GPUs %d and %d have the same signed serial %.40q: one card counted twice", j, i, c.Serial)
+		}
+		serials[c.Serial] = i
 	}
 	model, err := c.model(chip)
 	if err != nil {
