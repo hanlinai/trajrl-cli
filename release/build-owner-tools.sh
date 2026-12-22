@@ -71,8 +71,8 @@ for t in $TARGETS; do
 		sandbox-gpu-standin gpuattest.StandIn TRAJRL_REHEARSAL_GPU_TAMPER; do
 		! grep -qaF -- "$s" "$b" || die "$b holds \"$s\": a rehearsal build is never released"
 	done
-	# Nor one of those only the validation build of the TCB exception holds
-	# (cmd/kbs/tcbexception_test.go).
+	# Nor one of those only a validation build of the TCB exception holds
+	# (internal/attest/exception_on.go).
 	for s in LoadTCBException experimental-tcb-exception "EXPERIMENTAL: TDX module TCB"; do
 		! grep -qaF -- "$s" "$b" || die "$b holds \"$s\": a build with a TCB exception is never released"
 	done

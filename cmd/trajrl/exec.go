@@ -165,7 +165,7 @@ func inSandbox(ctx context.Context, c *config, name, script string, stdin io.Rea
 	}
 	if code == 255 {
 		msg := sshSaid(log.Name(), stderr)
-		if strings.TrimSpace(msg) == "" && mux != "" && !muxAlive(mux) {
+		if strings.TrimSpace(msg) == "" && mux != "" && muxSaid(log.Name()).lost(mux) {
 			if msg = sshSaid(sharedLog(mux), stderr); strings.TrimSpace(msg) == "" {
 				msg = "the connection closed"
 			}

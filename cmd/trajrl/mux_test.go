@@ -107,6 +107,15 @@ func newShellSandbox(t *testing.T) *shellSandbox {
 								if ee, ok := err.(*exec.ExitError); ok {
 									code = ee.ExitCode()
 								}
+								if code < 0 {
+									ch.SendRequest("exit-signal", false, ssh.Marshal(struct {
+										Signal     string
+										CoreDumped bool
+										Error      string
+										Lang       string
+									}{"KILL", false, "", ""}))
+									return
+								}
 							}
 							ch.SendRequest("exit-status", false, binary.BigEndian.AppendUint32(nil, uint32(code)))
 							return

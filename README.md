@@ -103,7 +103,7 @@ trajrl verify web -entry entry.example:2222 -entry-key 'ssh-ed25519 AAAA…' -po
 3. It makes up a 32-byte nonce and runs `sandbox-attest <nonce>` in the sandbox. That program
    asks the CPU for a TDX quote whose report data is a hash of the nonce and of the sandbox's SSH
    host key, and prints it. It cannot make a quote itself; a tampered copy can refuse, not lie.
-4. It verifies the quote with the same verifier the key broker uses, in its strictest form: no
+4. It verifies the quote with the service's verifier (`internal/attest`), in its strictest form: no
    exception of any kind exists in this tool.
 
 | It checks | Which shows |
@@ -129,8 +129,8 @@ quote verifier, with the report data computed as `internal/proto` `UserReportDat
 root is mounted ([`trusted-boot.md`](https://github.com/hanlinai/trajrl-api/blob/main/docs/trusted-boot.md), #112):
 
 1. **The unlock.** When the secret arrives: `proto.RTMR3OwnerUnlock(secret)`, a commitment to the
-   disk secret, if the owner's `trajrl` unlocked it; `proto.RTMR3BootDone()`, a fixed string, if
-   the key broker did.
+   disk secret, if the owner's `trajrl` unlocked it; `proto.RTMR3BootDone()`, a fixed string, on
+   the removed key broker's path (the platform has no broker since #103).
 2. **The image.** At every boot, `sandbox-storage mount-root` runs `sandbox-agent extend-image`
    with `proto.RTMR3Image(IMAGE)` = SHA-384(`"tdx-sandbox image v1\0"` ‖ IMAGE). IMAGE is the
    owner's image's digest, read from the encrypted disk's `image.digest`, or `base` for a sandbox
@@ -201,10 +201,9 @@ status is the same.
 
 ## What it does not show
 
-- **Who else can obtain the sandbox's disk key.** The key broker holds it, and the broker runs on
-  an ordinary machine of the service's
-  ([issue #22](https://github.com/hanlinai/trajrl-api/issues/22)). A verified sandbox is one
-  nobody can look into while it runs; its disk at rest is as private as the broker is.
+- **Who else holds the sandbox's disk key.** Its owner's `trajrl` holds it; the platform never
+  does ([`key-custody.md`](https://github.com/hanlinai/trajrl-api/blob/main/docs/key-custody.md)). The disk at rest is as private as the owner keeps
+  that key and its recovery phrase.
 - That the disk has not been rolled back to an older state ([`threat-model.md`](https://github.com/hanlinai/trajrl-api/blob/main/docs/threat-model.md)).
 - Anything about what the owner, as root, has installed since.
 - Anything about a sandbox that is not running.

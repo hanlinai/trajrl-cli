@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -43,7 +44,7 @@ func muxPath(host, key string) string {
 }
 
 func joinShared(p string) []string {
-	return []string{"-o", "ControlMaster=no", "-o", `ControlPath="` + p + `"`, "-o", "LogLevel=DEBUG2"}
+	return []string{"-o", "ControlMaster=no", "-o", `ControlPath="` + p + `"`, "-o", "LogLevel=DEBUG3"}
 }
 
 const muxOpenWait = 5 * time.Second
@@ -55,14 +56,38 @@ func sshLog(opts []string) string {
 	return ""
 }
 
-type muxLog struct{ hello, opened, direct bool }
+type muxLog struct {
+	hello, opened, direct, exited bool
+	master                        string
+}
+
+var masterAlive = regexp.MustCompile(`mux_client_request_alive: done pid = (\d+)`)
+
+var masterRunning = regexp.MustCompile(`Master running \(pid=(\d+)\)`)
+
+func pidIn(re *regexp.Regexp, b []byte) string {
+	if m := re.FindSubmatch(b); m != nil {
+		return string(m[1])
+	}
+	return ""
+}
 
 func muxSaid(log string) (m muxLog) {
 	b, _ := os.ReadFile(log)
 	m.hello = bytes.Contains(b, []byte("master version"))
 	m.opened = bytes.Contains(b, []byte("master session id"))
 	m.direct = bytes.Contains(b, []byte("disabling multiplexing")) || bytes.Contains(b, []byte("Executing proxy command"))
+	m.exited = bytes.Contains(b, []byte("Received exit status from master"))
+	m.master = pidIn(masterAlive, b)
 	return m
+}
+
+func (m muxLog) lost(p string) bool {
+	if m.exited || m.direct {
+		return false
+	}
+	running, err := askSharedSaid(p, "check")
+	return err != nil || m.master != "" && pidIn(masterRunning, running) != m.master
 }
 
 func (m muxLog) waiting() bool { return m.hello && !m.opened && !m.direct }
@@ -127,7 +152,7 @@ func joinedSSH(ctx context.Context, p string, args []string, log string, stdin i
 				unuse = useShared(p)
 				continue
 			}
-			exec.Command("ssh", "-o", `ControlPath="`+p+`"`, "-O", "exit", "trajrl").Run()
+			askShared(p, "exit")
 			alone()
 			cmd.Process.Kill()
 			release(false)
@@ -166,8 +191,11 @@ func startShared(ctx context.Context, p string, args []string) (shared, ok bool)
 		return false, true
 	}
 	defer unlock()
-	if muxAlive(p) {
+	switch err := askShared(p, "check"); {
+	case err == nil:
 		return true, true
+	case errors.Is(err, context.DeadlineExceeded):
+		os.Remove(p)
 	}
 	log := sharedLog(p)
 	os.WriteFile(log, nil, 0o600)
@@ -221,9 +249,24 @@ func preopenShared(name string) {
 	}
 }
 
-func muxAlive(p string) bool {
-	return exec.Command("ssh", "-o", `ControlPath="`+p+`"`, "-O", "check", "trajrl").Run() == nil
+const askSharedWait = 5 * time.Second
+
+func askShared(p, what string) error {
+	_, err := askSharedSaid(p, what)
+	return err
 }
+
+func askSharedSaid(p, what string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), askSharedWait)
+	defer cancel()
+	said, err := exec.CommandContext(ctx, "ssh", "-o", `ControlPath="`+p+`"`, "-O", what, "trajrl").CombinedOutput()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return said, err
+}
+
+func muxAlive(p string) bool { return askShared(p, "check") == nil }
 
 func closeShared(args []string) {
 	if runtime.GOOS == "windows" {
@@ -240,7 +283,10 @@ func closeShared(args []string) {
 		host := a + "." + c.Domain
 		ps, _ := filepath.Glob(muxPrefix(host) + "-*")
 		for _, p := range ps {
-			if exec.Command("ssh", "-o", `ControlPath="`+p+`"`, "-O", "stop", host).Run() != nil {
+			if strings.Contains(filepath.Base(p), ".") {
+				continue
+			}
+			if askShared(p, "stop") != nil {
 				os.Remove(p)
 			}
 		}

@@ -31,7 +31,7 @@ import (
 )
 
 // version is trajrl's version, set here in the source (no -X at build).
-const version = "0.7.13"
+const version = "0.7.14"
 
 const prog = "trajrl"
 
@@ -120,7 +120,7 @@ func run(args []string) int {
 			w = w[1:]
 		}
 		switch {
-		case w[0] == "stop" || w[0] == "restart" || w[0] == "rm" || w[0] == "rename":
+		case w[0] == "start" || w[0] == "unlock" || w[0] == "stop" || w[0] == "restart" || w[0] == "rm" || w[0] == "rename":
 			closeShared(w[1:])
 		case (w[0] == "snapshot" || w[0] == "backup") && len(w) > 2 && w[1] == "restore":
 			closeShared(w[2:])

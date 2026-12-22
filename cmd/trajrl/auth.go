@@ -24,9 +24,18 @@ import (
 	"github.com/hanlinai/trajrl-cli/internal/userverify"
 )
 
-// defaultSite is the production site. trajrl up to 0.6.1 signs in at its earlier name, https://prod.trajrl.com, which
+// defaultSite is the production site. trajrl up to 0.6.8 signs in at its earlier name, https://prod.trajrl.com, which
 // still serves what trajrl calls there (/sbx/, /trajrl/; trajrl-web deploy/PRODUCTION.md).
 const defaultSite = "https://trajrl.com"
+
+const earlierSite = "https://prod.trajrl.com"
+
+func siteNow(site string) string {
+	if site = strings.TrimRight(site, "/"); site == earlierSite {
+		return defaultSite
+	}
+	return site
+}
 
 type credentials struct {
 	Site    string `json:"site"`
@@ -89,18 +98,19 @@ func storedCredentials() *credentials {
 	if readJSONFile(credentialsPath(), &c) != nil || c.Token == "" || c.Site == "" {
 		return nil
 	}
+	c.Site = siteNow(c.Site)
 	return &c
 }
 
 func siteOf(flagSite string) string {
 	switch {
 	case flagSite != "":
-		return strings.TrimRight(flagSite, "/")
+		return siteNow(flagSite)
 	case os.Getenv("TRAJRL_SITE") != "":
-		return strings.TrimRight(os.Getenv("TRAJRL_SITE"), "/")
+		return siteNow(os.Getenv("TRAJRL_SITE"))
 	}
 	if c, err := readConfigFile(); err == nil && c.Site != "" {
-		return c.Site
+		return siteNow(c.Site)
 	}
 	return defaultSite
 }

@@ -6,15 +6,13 @@
 //	header = "TDX-SANDBOX-KBS-BACKUP-1\n" | log2 N (1) | r (1) | p (1) | salt (16) | nonce (12)
 //	key    = scrypt(passphrase, salt, N = 2^15, r = 8, p = 1)
 //
-// sealed is byte for byte the format of a broker backup (kbs.Seal), which
-// custodians' files have always used; it is implemented here on its own so
-// that the owner's tool needs nothing of the broker.
+// sealed is also the format of the control plane's state backups.
 //
 // A file is written with mode 0600, created with O_EXCL (never over another
 // file) and made durable before it counts as written. Nothing of it is
 // readable without the passphrase, and every byte of the document is
-// authenticated. A custodian's key and share files (internal/custodian) and
-// a sandbox owner's key file (internal/ownerkey) are such files.
+// authenticated. A sandbox owner's key file (internal/ownerkey) and the
+// control plane's backups are such files.
 package sealedfile
 
 import (
@@ -185,4 +183,26 @@ func Describe(path, kind string, err error) error {
 		return fmt.Errorf("%s is not %s", path, kind)
 	}
 	return err
+}
+
+// ReadPassphrase reads a passphrase from a file that only its owner can
+// read. A passphrase is never taken from the command line, where every user
+// of the machine could see it.
+func ReadPassphrase(path string) ([]byte, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if fi.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("%s is readable by others (mode %04o); a passphrase file must be 0600 or stricter", path, fi.Mode().Perm())
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	b = bytes.TrimRight(b, "\r\n")
+	if len(b) < MinPassphrase {
+		return nil, fmt.Errorf("the passphrase in %s has %d characters; at least %d are required", path, len(b), MinPassphrase)
+	}
+	return b, nil
 }
