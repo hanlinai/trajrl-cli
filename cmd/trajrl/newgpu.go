@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -26,6 +27,7 @@ type offer struct {
 	MemoryGiB    int      `json:"memory_gib"`
 	GPUs         int      `json:"gpus"`
 	GPUModel     string   `json:"gpu_model"`
+	GPUMemoryGB  int      `json:"gpu_memory_gb"`
 	Free         *int     `json:"free"`
 	PerHour      *float64 `json:"per_hour"`
 	Currency     string   `json:"currency"`
@@ -79,7 +81,7 @@ func (s offer) title() string {
 }
 
 func (s offer) vram() string {
-	if gb, ok := vramGB[s.GPUModel]; ok {
+	if gb := cmp.Or(s.GPUMemoryGB, vramGB[s.GPUModel]); gb > 0 {
 		return fmt.Sprintf("%s GB VRAM", thousands(gb*s.GPUs))
 	}
 	return ""
