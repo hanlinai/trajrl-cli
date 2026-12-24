@@ -184,10 +184,11 @@ type Options struct {
 	ArgsAfterName bool
 	Ready         func(given map[string]bool, dir string) []string
 	// JSON: --json is among the arguments (trajrl's new, start, unlock).
-	JSON        bool
-	Restart     bool
-	NoSSHConfig bool
-	Up          func(name string)
+	JSON            bool
+	Restart         bool
+	NoSSHConfig     bool
+	NotConfidential func(name string) bool
+	Up              func(name string)
 }
 
 // options are this run's.
@@ -255,6 +256,7 @@ type opts struct {
 	json bool
 	// saveRefused: -save-refused-quote, trajrl's new, start, unlock.
 	saveRefused string
+	cmd         string
 }
 
 // DefaultDir is sbxkey's own directory: $SBXKEY_DIR, or sbxkey in the
@@ -300,7 +302,7 @@ func MainWith(args []string, opt Options) {
 		}
 		return
 	}
-	var o opts
+	o := opts{cmd: cmd}
 	fs := flag.NewFlagSet(ownerkey.Command(cmd), flag.ExitOnError)
 	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	if asJSON {
@@ -758,6 +760,12 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 	if isNew && ownerkey.Tool != "sbxkey" {
 		// --json after NAME is trajrl's, never the platform's new.
 		entryArgs = slices.DeleteFunc(slices.Clone(entryArgs), clierr.IsJSONFlag)
+	}
+	if isNew && gpuNew(entryArgs) {
+		return newGPU(o, name, entryArgs)
+	}
+	if !isNew && options.NotConfidential != nil && !given["entry"] && options.NotConfidential(name) {
+		return plainBoot(o, o.cmd, name)
 	}
 	if err := o.prompt.check(isNew, o.setupScript); err != nil {
 		return err

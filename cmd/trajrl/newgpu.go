@@ -8,7 +8,6 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/hanlinai/trajrl-cli/internal/attest"
 	"github.com/hanlinai/trajrl-cli/internal/cli/clierr"
 	"github.com/hanlinai/trajrl-cli/internal/cli/keycmd"
 	"github.com/hanlinai/trajrl-cli/internal/proto"
@@ -18,20 +17,21 @@ import (
 // offer is one entry of the entry point's "offers --json" (ID), or of
 // its "sizes --json" (Name).
 type offer struct {
-	ID         string   `json:"id"`
-	Name       string   `json:"name"`
-	Machine    string   `json:"machine"`
-	Region     string   `json:"region"`
-	CPUModel   string   `json:"cpu_model"`
-	VCPUs      int      `json:"vcpus"`
-	MemoryGiB  int      `json:"memory_gib"`
-	GPUs       int      `json:"gpus"`
-	GPUModel   string   `json:"gpu_model"`
-	Free       *int     `json:"free"`
-	PerHour    *float64 `json:"per_hour"`
-	Currency   string   `json:"currency"`
-	DiskGiB    int      `json:"disk_gib"`
-	MaxDiskGiB int      `json:"max_disk_gib"`
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	Machine      string   `json:"machine"`
+	Region       string   `json:"region"`
+	CPUModel     string   `json:"cpu_model"`
+	VCPUs        int      `json:"vcpus"`
+	MemoryGiB    int      `json:"memory_gib"`
+	GPUs         int      `json:"gpus"`
+	GPUModel     string   `json:"gpu_model"`
+	Free         *int     `json:"free"`
+	PerHour      *float64 `json:"per_hour"`
+	Currency     string   `json:"currency"`
+	DiskGiB      int      `json:"disk_gib"`
+	MaxDiskGiB   int      `json:"max_disk_gib"`
+	Confidential *bool    `json:"confidential"`
 }
 
 func (s offer) disk() string {
@@ -65,12 +65,15 @@ func (s offer) list() string {
 func (s offer) free() bool { return s.Free == nil || *s.Free > 0 }
 
 // vramGB is the memory of one GPU of each model, in GB.
-var vramGB = map[string]int{"h100": 80, "h800": 80, "h200": 141, "h20": 96, "b200": 180, "b300": 288}
+var vramGB = map[string]int{"h100": 80, "h800": 80, "h200": 141, "h20": 96, "b200": 180, "b300": 288, "rtx5090": 32}
 
 func (s offer) title() string {
 	m := strings.ToUpper(s.GPUModel)
 	if _, ok := vramGB[s.GPUModel]; ok {
 		m = "NVIDIA " + m
+	}
+	if s.Confidential != nil && !*s.Confidential {
+		return fmt.Sprintf("%d × %s, not confidential", s.GPUs, m)
 	}
 	return fmt.Sprintf("%d × %s", s.GPUs, m)
 }
@@ -381,12 +384,18 @@ func showOffer(c *config, args []string, s offer) {
 	fmt.Fprintln(os.Stderr)
 }
 
-// confirmGPU sees that a GPU machine is rented only on purpose: a launch
-// policy for it is accepted, a machine is free and the balance pays an
-// hour of it, and the owner has seen its price and said yes (on a terminal
-// always at its question, -y or not; without one, -y). given is the owner's command line, for the one to run again.
+var gpuBilling = []string{
+	"a stopped GPU sandbox pays its running price: the machine stays yours",
+	"a balance of 24 hours of its price is needed to rent it",
+	"kept 24 hours after your balance runs out, then removed with its data",
+}
+
+// confirmGPU sees that a GPU machine is rented only on purpose: a machine
+// is free and the balance pays an hour of it, and the owner has seen its
+// price, that it is not confidential, and said yes (on a terminal always at
+// its question, -y or not; without one, -y). given is the owner's command
+// line, for the one to run again.
 func confirmGPU(c *config, args, given []string, s offer, listed, yes bool) []string {
-	gpuPolicy(args, s)
 	if listed && !s.free() {
 		os.Exit(failNext(clierr.Failed, prog+" "+s.list(), "no %s machine is free now: each is rented whole, to one sandbox; try later. next: %s %s", s.label(), prog, s.list()))
 	}
@@ -406,6 +415,9 @@ func confirmGPU(c *config, args, given []string, s offer, listed, yes bool) []st
 		if s.PerHour != nil && (!priced || s.ID != "") {
 			perHour, priced = *s.PerHour, s.ID == "" || *s.PerHour > 0
 		}
+	}
+	if priced {
+		perHour += float64(s.DiskGiB) * prices.DiskGiBPerHour
 	}
 	cur := prices.Currency
 	if s.Currency != "" {
@@ -431,8 +443,9 @@ func confirmGPU(c *config, args, given []string, s offer, listed, yes bool) []st
 				sum += " · " + balance
 			}
 			fmt.Fprintln(os.Stderr, sum)
-			fmt.Fprintln(os.Stderr, "Its data is "+dataNote(args))
 		}
+		fmt.Fprintln(os.Stderr, keycmd.NotConfidential)
+		fmt.Fprintln(os.Stderr, "Billing: "+strings.Join(gpuBilling, "; ")+".")
 		return append(args, "--gpu-confirmed")
 	}
 
@@ -451,28 +464,21 @@ func confirmGPU(c *config, args, given []string, s offer, listed, yes bool) []st
 	switch {
 	case !listed:
 		line("Price", "not known: "+s.label()+" is not among "+prog+" "+s.list()+"; whether a machine is free is not known either")
-		line("Stopped", "the machine stays yours")
 	case priced:
-		line("Price", money(cur, perHour)+" / hour while it runs, billed by the second")
-		stopped := "the machine stays yours"
-		if perr == nil {
-			stopped += "; disk " + money(cur, prices.DiskGiBPerHour*730) + " per GiB-month"
-			if p, ok := prices.StoppedPerHour[s.size()]; ok {
-				stopped += ", plus " + money(cur, p) + " / hour"
-			}
-		}
-		line("Stopped", stopped)
+		line("Price", money(cur, perHour)+" / hour, running or stopped, billed by the second")
 	case perr != nil && strings.Contains(perr.Error(), "billing is off"):
 		line("Price", "no price applies here (billing is off)")
-		line("Stopped", "the machine stays yours")
 	default:
 		line("Price", "not known: "+errText(perr))
-		line("Stopped", "the machine stays yours")
 	}
+	line("Stopped", gpuBilling[0])
+	line("Unpaid", gpuBilling[2])
 	line("Delete", "frees the machine; its disk is removed")
-	line("Data", dataNote(args))
+	line("Notice", keycmd.NotConfidential)
 	if balance != "" {
-		line("Balance", balance)
+		line("Balance", balance+"; "+gpuBilling[1])
+	} else {
+		line("Balance", gpuBilling[1])
 	}
 	if !noYes("Rent this machine?") {
 		fmt.Fprintln(os.Stderr, "Not rented; nothing was created.")
@@ -486,21 +492,6 @@ func errText(err error) string {
 		return "no price for this size"
 	}
 	return err.Error()
-}
-
-// gpuPolicy stops trajrl when no launch policy it would verify with is for
-// s's GPUs: the machine would be rented, and its unlock refused.
-func gpuPolicy(args []string, s offer) {
-	files := newLine(args).Own("policy")
-	if len(files) == 0 {
-		files, _ = policies()
-	}
-	for _, f := range files {
-		if p, err := attest.LoadPolicy(f); err == nil && p.GPUs == s.GPUs && strings.EqualFold(p.GPUModel, s.GPUModel) {
-			return
-		}
-	}
-	os.Exit(failNext(clierr.Failed, prog+" policy add FILE", "no launch policy you accept is for %s (%d × %s GPUs): its unlock would be refused, so nothing was rented. Add the policy for it with %s policy add FILE, or give -policy FILE", s.label(), s.GPUs, s.GPUModel, prog))
 }
 
 // newLine is args read as trajrl and the entry point read them

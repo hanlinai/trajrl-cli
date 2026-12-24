@@ -62,6 +62,21 @@ A start or unlock that ends in `REFUSED` stops the sandbox and prints the one co
 accept it. Report the message to the human; it is theirs to decide (rules above). The
 `trajrl-verify` skill explains the verdicts.
 
+## GPU sandboxes
+
+A GPU sandbox is a whole GPU machine rented by the hour, and it is **not confidential**: no TD,
+no disk key, no launch policy. Tell the human, with its price, before asking for the yes (rules
+above): "Not confidential: the machine's provider can see your data. Your data lives only on this
+machine." A stopped one pays its running price; it is kept 24 hours after the balance runs out;
+renting one needs a balance of 24 hours of its price.
+
+- `trajrl new NAME --offer MACHINE:MODELxN -y --json` returns when it runs, with the account's SSH
+  keys in it; it takes no `-setup-script`, `-prompt`, `-env` or `--image`.
+- `trajrl show NAME --json` has `"confidential": false`. `trajrl unlock` and `trajrl verify` of it
+  say there is nothing to unlock or verify; `trajrl start` and `restart` only start it.
+- `trajrl ssh`, `exec` and `cp` take its SSH host key at the first login (nothing verifies it).
+- `trajrl backup new NAME` is refused: its data lives only on its machine.
+
 ## Inside a sandbox
 
 - `trajrl ssh NAME -- COMMAND` logs in with the host key verified on this machine.

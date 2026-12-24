@@ -322,6 +322,9 @@ func (m *Model) listPane(w, h int) []string {
 		k := stateKind(s)
 		nk, nw := nextKey(m.o.Prog, s)
 		ver, verK := "—", kNone
+		if s.NotConfidential {
+			ver = "not confidential"
+		}
 		if s.VerifiedHostKey {
 			ver, verK = "✓ yes", kOK
 			if s.LastVerified != nil {
@@ -477,6 +480,8 @@ func (m *Model) detailLines(w int) []string {
 			when = "  " + t.LastVerified.Local().Format("2006-01-02 15:04")
 		}
 		out = append(out, line(w, seg{" ✓ ", m.st.ok}, seg{"verified here", m.st.text}, seg{when + "  host key on record", m.st.muted}))
+	} else if t.NotConfidential {
+		out = append(out, line(w, seg{" · ", m.st.muted}, seg{"not confidential", m.st.text}, seg{"  a GPU sandbox: its machine's provider can see its data; nothing to verify", m.st.muted}))
 	} else {
 		out = append(out, line(w, seg{" · ", m.st.muted}, seg{"not verified here", m.st.text}, seg{"  no host key of it yet: v checks it", m.st.muted}))
 	}

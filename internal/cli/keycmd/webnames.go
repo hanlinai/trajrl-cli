@@ -50,7 +50,8 @@ type sandboxView struct {
 	Ports     []struct {
 		URL string `json:"https_url"`
 	} `json:"shared_ports"`
-	Domains []string `json:"domains"`
+	Domains      []string `json:"domains"`
+	Confidential *bool    `json:"confidential"`
 }
 
 // showSandbox reads NAME's view at the platform.

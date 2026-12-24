@@ -35,7 +35,8 @@ const (
 	ModeTDX = "tdx"
 	// ModeDev is the development-only path with no attestation at all. It is
 	// refused unless both broker and sandbox are explicitly marked insecure.
-	ModeDev = "dev-insecure"
+	ModeDev   = "dev-insecure"
+	ModePlain = "plain"
 
 	TypeHello       = "hello"
 	TypeChallenge   = "challenge"

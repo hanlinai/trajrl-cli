@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/hanlinai/trajrl-cli/internal/ownerkey"
 )
 
 const gpuSizesJSON = `[{"name":"small","vcpus":1,"memory_gib":2,"default":true,"per_hour":0.36},{"name":"h100x2","vcpus":30,"memory_gib":120,"gpus":2,"gpu_model":"h100","image":"gpu","free":1,"per_hour":72}]`
@@ -90,12 +92,6 @@ func TestNewGPUConfirm(t *testing.T) {
 		t.Fatalf("new --gpu --size: %d %q", code, errs)
 	}
 
-	// No policy for the GPUs: refused before anything is rented.
-	if _, errs, code := trajrl(t, "", "new", "-y", "--size", "h100x2"); code != 1 || !strings.Contains(errs, "no launch policy you accept is for h100x2") {
-		t.Fatalf("new -y --size h100x2 without its policy: %d %q", code, errs)
-	}
-	gpuPolicyFile(t)
-
 	_, errs, code = trajrl(t, "", "new", "train", "--size", "h100x2", "--json")
 	j = errJSON{}
 	if code != 3 || json.Unmarshal([]byte(lastLine(errs)), &j) != nil || j.Next != "trajrl new train --size h100x2 --json -y" {
@@ -133,8 +129,8 @@ func TestNewGPUConfirm(t *testing.T) {
 			sizes++
 		}
 	}
-	if sizes != 4 {
-		t.Fatalf("sizes was asked %d times, not 4 (only for h100x2): %q", sizes, execs)
+	if sizes != 3 {
+		t.Fatalf("sizes was asked %d times, not 3 (only for h100x2): %q", sizes, execs)
 	}
 }
 
@@ -173,10 +169,6 @@ func TestNewRepeatedSize(t *testing.T) {
 func TestNewUnlistedGPUSize(t *testing.T) {
 	e := gpuEntry(t)
 	gpuHome(t, e)
-	if _, errs, code := trajrl(t, "", "new", "--size", "h100x8"); code != 1 || !strings.Contains(errs, "no launch policy you accept is for h100x8") {
-		t.Fatalf("new --size h100x8 without its policy: %d %q", code, errs)
-	}
-	gpuPolicyFor(t, "h100", 8)
 	if _, errs, code := trajrl(t, "", "new", "--size", "h100x8"); code != 3 || !strings.Contains(errs, "rented only with -y: trajrl new --size h100x8 -y") {
 		t.Fatalf("new --size h100x8 without -y: %d %q", code, errs)
 	}
@@ -287,6 +279,11 @@ func TestMoneyAndHours(t *testing.T) {
 	if rows[1].Cells[3] != "10-100 GiB" || rows[2].Cells[3] != "-" {
 		t.Errorf("offerRows: the disk of a menu host's row %q, of a size's %q", rows[1].Cells[3], rows[2].Cells[3])
 	}
+	no := false
+	plain := offerRows([]offer{{ID: "g1:h100x2", Machine: "g1", GPUs: 2, GPUModel: "h100", Confidential: &no}})[0]
+	if plain.Cells[4] != "2 × NVIDIA H100, not confidential" || plain.Picked != "g1 · 2 × NVIDIA H100, not confidential" {
+		t.Errorf("offerRows: a non-confidential machine's row: %+v", plain)
+	}
 }
 
 // A command line quoted as one word is refused, not forwarded: it would
@@ -393,5 +390,53 @@ func TestNewGPUBalanceUnknown(t *testing.T) {
 				t.Fatalf("%d %q; the entry point was asked %q", code, errs, n)
 			}
 		})
+	}
+}
+
+// The platform's "confidential": false makes a sandbox plain only for a GPU
+// size this machine never unlocked: a TD on record here or a CPU size keeps
+// its verified host key, and verify --all checks it.
+func TestPlainNeedsNoTDRecord(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\nfor a; do echo \"arg $a\"; done\nexit 3\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat("/bin/sh"); err != nil {
+		t.Skip("no /bin/sh for the stand-in ssh")
+	}
+	views := map[string]string{
+		"gpu": `{"name":"gpu","id":"sbx-00000000000000c3","state":"running","size":"h100x2","confidential":false}`,
+		"td":  `{"name":"td","id":"` + idB + `","state":"running","size":"h100x2","confidential":false}`,
+		"cpu": `{"name":"cpu","id":"sbx-00000000000000d4","state":"running","size":"small","confidential":false}`,
+	}
+	newHome(t, newFakeEntry(t, func(cmd string, _ io.Reader, out, errw io.Writer) int {
+		f := strings.Fields(cmd)
+		switch {
+		case cmd == "ls --json":
+			fmt.Fprintf(out, "[%s,%s,%s]\n", views["gpu"], views["td"], views["cpu"])
+		case len(f) == 3 && f[0] == "show" && f[2] == "--json" && views[f[1]] != "":
+			fmt.Fprintln(out, views[f[1]])
+		default:
+			fmt.Fprintf(errw, "unexpected: %s\n", cmd)
+			return 2
+		}
+		return 0
+	}))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	putRecord(t, ownerkey.Record{ID: idB, Name: "td"})
+
+	out, errs, code := trajrl(t, "", "ssh", "gpu", "--", "nvidia-smi")
+	if code != 3 || !strings.Contains(out, "arg StrictHostKeyChecking=accept-new\n") || !strings.Contains(errs, "gpu is a non-confidential GPU sandbox") {
+		t.Fatalf("ssh to a plain GPU sandbox: %d %q %q", code, out, errs)
+	}
+	for name, why := range map[string]string{"td": "this machine unlocked td (" + idB + ") as a confidential sandbox", "cpu": `its size "small" is no GPU size`} {
+		out, errs, code := trajrl(t, "", "ssh", name, "--", "true")
+		if code != 255 || out != "" || !strings.Contains(errs, "the platform says "+name+" is not confidential, but "+why) {
+			t.Fatalf("ssh to %s said non-confidential: %d %q %q", name, code, out, errs)
+		}
+	}
+	_, errs, code = trajrl(t, "", "verify", "--all")
+	if code != 1 || !strings.Contains(errs, "with nothing to verify: gpu\n") || !strings.Contains(errs, "2 of 2 running sandboxes NOT VERIFIED: td cpu") {
+		t.Fatalf("verify --all: %d %q", code, errs)
 	}
 }

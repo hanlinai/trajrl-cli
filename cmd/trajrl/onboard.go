@@ -267,7 +267,7 @@ func askSSHKey(c *config) bool {
 }
 
 func askDiskKey() bool {
-	fmt.Fprintln(os.Stderr, "A disk key locks your sandboxes' disks. Only you hold it: the platform cannot read your disk.")
+	fmt.Fprintln(os.Stderr, "A disk key locks your sandboxes' disks (not a GPU sandbox's: it is not confidential). Only you hold it: the platform cannot read your disk.")
 	switch choose("Disk key:", []string{"Make a new one", "Restore the one you made before, from its recovery phrase", "Not now"}) {
 	case 0:
 		keyCmd([]string{"key", "init"})

@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -144,7 +145,7 @@ func TestPassphraseNoTerminal(t *testing.T) {
 	if _, errs, code := trajrl(t, "", "unlock", "web"); code != 3 || lastLine(errs) != "trajrl: "+msg {
 		t.Errorf("unlock web: %d %q", code, errs)
 	}
-	if execs, conns := e.seen(); conns != 0 {
+	if execs, _ := e.seen(); slices.ContainsFunc(execs, func(x string) bool { return x != "show web --json" }) {
 		t.Fatalf("the entry point was reached: %q", execs)
 	}
 }

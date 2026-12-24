@@ -158,27 +158,50 @@ func sandboxArgv(c *config, name string) (argv []string, host, key string, done 
 			key, err = k, nil
 		}
 	}
+	known, strict := "", "yes"
+	done = func() {}
 	if err != nil {
-		if _, serr := entryOutput(c, "show", name, "--json"); serr != nil && strings.HasSuffix(serr.Error(), ": not found") {
+		v, serr := showView(c, name)
+		if serr != nil && strings.HasSuffix(serr.Error(), ": not found") {
 			return nil, "", "", nil, fmt.Errorf("you have no sandbox named %s: %s ls lists yours", name, prog)
 		}
-		return nil, "", "", nil, err
+		if serr != nil {
+			return nil, "", "", nil, err
+		}
+		plain, perr := v.plain()
+		if perr != nil {
+			return nil, "", "", nil, perr
+		}
+		if !plain {
+			return nil, "", "", nil, err
+		}
+		if known, err = plainKnownHosts(v.ID); err != nil {
+			return nil, "", "", nil, err
+		}
+		strict, key = "accept-new", v.ID
+		if _, err := os.Stat(known); err != nil {
+			fmt.Fprintf(os.Stderr, "%s: %s is a non-confidential GPU sandbox: its SSH host key is taken at this first login, not verified, and kept in %s\n", prog, name, known)
+		}
 	}
 	host = name + "." + c.Domain
-	line, err := ownerkey.KnownHostsLine([]string{host}, key)
-	if err != nil {
-		return nil, "", "", nil, err
-	}
-	f, err := os.CreateTemp("", "trajrl-known-hosts-")
-	if err != nil {
-		return nil, "", "", nil, err
-	}
-	if _, err := f.WriteString(line + "\n"); err != nil {
+	if known == "" {
+		line, err := ownerkey.KnownHostsLine([]string{host}, key)
+		if err != nil {
+			return nil, "", "", nil, err
+		}
+		f, err := os.CreateTemp("", "trajrl-known-hosts-")
+		if err != nil {
+			return nil, "", "", nil, err
+		}
+		if _, err := f.WriteString(line + "\n"); err != nil {
+			f.Close()
+			os.Remove(f.Name())
+			return nil, "", "", nil, err
+		}
 		f.Close()
-		os.Remove(f.Name())
-		return nil, "", "", nil, err
+		known = f.Name()
+		done = func() { os.Remove(f.Name()) }
 	}
-	f.Close()
 	// The key trajrl setup saved (-i, or the one it found): ssh would
 	// otherwise offer only its own defaults, which are another key when
 	// setup was given one, and the sandbox would refuse the login. Without
@@ -186,14 +209,14 @@ func sandboxArgv(c *config, name string) (argv []string, host, key string, done 
 	if c.Identity != "" {
 		argv = append(argv, "-i", c.Identity)
 	}
-	argv = append(argv, "-o", `UserKnownHostsFile="`+filepath.ToSlash(f.Name())+`"`, "-o", "StrictHostKeyChecking=yes")
+	argv = append(argv, "-o", `UserKnownHostsFile="`+filepath.ToSlash(known)+`"`, "-o", "StrictHostKeyChecking="+strict)
 	// Through this trajrl (trajrl proxy), whatever ssh's files say: an
 	// older setup's ProxyJump lines, or none, do not stand in the way.
 	if p, err := sshsetup.ProxyProgram(selfPath(), runtime.GOOS); err == nil {
 		argv = append(argv, "-o", "ProxyCommand="+p+" proxy %h %p")
 	}
 	argv = append(argv, "root@"+host)
-	return argv, host, key, func() { os.Remove(f.Name()) }, nil
+	return argv, host, key, done, nil
 }
 
 // renameCmd is "rename OLD NEW". If the platform's NEW is the sandbox your
@@ -380,7 +403,7 @@ func forgetRequest(name string) {
 	if err == nil {
 		err = st.DoneRequest(name)
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		fmt.Fprintf(os.Stderr, "%s: note: %s's request id could not be dropped from this machine's records: %v\n", prog, name, err)
 	}
 }

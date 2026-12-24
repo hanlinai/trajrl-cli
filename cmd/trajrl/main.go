@@ -31,7 +31,7 @@ import (
 )
 
 // version is trajrl's version, set here in the source (no -X at build).
-const version = "0.7.14"
+const version = "0.7.15"
 
 const prog = "trajrl"
 
@@ -263,6 +263,7 @@ func bootCmd(args []string) int {
 	}
 	if args[0] == "start" || args[0] == "unlock" {
 		o.Ready = bootReady(args[0], interactive() && !o.JSON)
+		o.NotConfidential = notConfidentialSandbox(c)
 	}
 	keycmd.MainWith(args, o)
 	if args[0] == "new" {

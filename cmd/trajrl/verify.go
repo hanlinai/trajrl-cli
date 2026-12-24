@@ -42,7 +42,7 @@ func verifyCmd(args []string) int {
 	id, _ := c.identityFile()
 	verifycmd.MainWith(rest, verifycmd.Options{Prog: prog, Entry: c.Entry, EntryKey: c.EntryKey, Identity: id,
 		Policies: pols, NoPolicy: noPolicy(), ArgsAfterName: true, OwnerDir: keycmd.DefaultDir(),
-		Ready: bootReady("verify", interactive() && !clierr.WantsJSON(rest))})
+		Ready: bootReady("verify", interactive() && !clierr.WantsJSON(rest)), NotConfidential: notConfidentialSandbox(c)})
 	return 0
 }
 
@@ -68,10 +68,7 @@ func verifyAll(c *config, rest []string) int {
 	if err != nil {
 		return fail(255, "%v", err)
 	}
-	var list []struct {
-		Name  string `json:"name"`
-		State string `json:"state"`
-	}
+	var list []platformView
 	if err := json.Unmarshal(out, &list); err != nil {
 		return fail(255, "ls --json: %v", err)
 	}
@@ -79,10 +76,16 @@ func verifyAll(c *config, rest []string) int {
 	if err != nil {
 		return fail(255, "%v", err)
 	}
-	var failed []string
+	var failed, plain []string
 	n := 0
 	for _, v := range list {
 		if v.State != "running" {
+			continue
+		}
+		if p, err := v.plain(); err != nil {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", prog, err)
+		} else if p {
+			plain = append(plain, v.Name)
 			continue
 		}
 		n++
@@ -96,8 +99,15 @@ func verifyAll(c *config, rest []string) int {
 			failed = append(failed, v.Name)
 		}
 	}
+	if len(plain) > 0 {
+		fmt.Fprintf(os.Stderr, "%s: not checked, non-confidential GPU sandboxes with nothing to verify: %s\n", prog, strings.Join(plain, " "))
+	}
 	if len(failed) > 0 {
 		return fail(1, "%d of %d running sandboxes NOT VERIFIED: %s", len(failed), n, strings.Join(failed, " "))
+	}
+	if n == 0 && len(plain) > 0 {
+		fmt.Fprintf(os.Stderr, "%s: no confidential sandbox is running: nothing was verified\n", prog)
+		return 0
 	}
 	fmt.Fprintf(os.Stderr, "%s: %d running sandboxes, every one VERIFIED\n", prog, n)
 	return 0

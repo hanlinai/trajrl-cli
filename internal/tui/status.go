@@ -58,6 +58,7 @@ type Sandbox struct {
 	// ID) that a check here vouched for: trajrl verify's record, or the
 	// owner's record of a boot it unlocked after checking the TD's quote.
 	VerifiedHostKey bool `json:"verified_host_key"`
+	NotConfidential bool `json:"not_confidential,omitempty"`
 	// LastVerified is when that check was made.
 	LastVerified *time.Time `json:"last_verified,omitempty"`
 	URL          string     `json:"https_url,omitempty"`

@@ -93,7 +93,8 @@ func newFirst(args []string) []string {
 	if gpu && chosen {
 		os.Exit(failNext(clierr.Usage, "", "--gpu picks the machine: give --gpu or --offer, --vcpus, --memory, --max-price, not both"))
 	}
-	if msg, next := newBlocked(args); msg != "" {
+	gpuAsked := gpu || proto.SizeGPUs(asked.Size) > 0 || proto.SizeGPUs(line.EntryValue("size")) > 0
+	if msg, next := newBlocked(args, gpuAsked); msg != "" {
 		os.Exit(failNext(clierr.Failed, next, "%s", msg))
 	}
 	pick := interactive() && !clierr.WantsJSON(args[1:])
@@ -101,7 +102,9 @@ func newFirst(args []string) []string {
 		os.Exit(failNext(clierr.NeedsOwner, prog+" offers", "--gpu picks a GPU machine on a terminal; without one, choose it from %s offers and give %s new [NAME] --offer ID -y. next: %s offers", prog, prog, prog))
 	}
 	ask := !yes && pick
-	newPolicies(args)
+	if !gpuAsked {
+		newPolicies(args)
+	}
 	c := loadConfigOrEmpty()
 	var picked *offer
 	if gpu || ask && !chosen {
@@ -156,7 +159,7 @@ func newFirst(args []string) []string {
 	if dir == "" {
 		dir = keycmd.DefaultDir()
 	}
-	if _, err := os.Stat(ownerkey.KeyFileIn(dir)); errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(ownerkey.KeyFileIn(dir)); errors.Is(err, os.ErrNotExist) && !gpuSize {
 		if !ask || !yesNo("This machine has no disk key yet. Make one now?") {
 			os.Exit(failNext(1, prog+" key init", "this machine has no disk key yet: run %s new NAME in a terminal, which makes one, or %s key init (or %s key restore, from your recovery phrase)", prog, prog, prog))
 		}
@@ -311,7 +314,7 @@ func bootReady(cmd string, ask bool) func(given map[string]bool, dir string) []s
 	}
 }
 
-func newBlocked(args []string) (string, string) {
+func newBlocked(args []string, gpu bool) (string, string) {
 	cfg, c := checkConfig()
 	if cfg.Status == "fail" {
 		return notSetUp(cfg), prog + " auth login"
@@ -319,7 +322,7 @@ func newBlocked(args []string) (string, string) {
 	if key, _ := checkSSHKey(c); key.Status == "fail" {
 		return fmt.Sprintf("%s. next: %s", key.Message, key.Fix), fixCommand(key.Fix)
 	}
-	if len(newLine(args).Own("policy")) > 0 {
+	if gpu || len(newLine(args).Own("policy")) > 0 {
 		return "", ""
 	}
 	if pol := checkPolicies(); pol.Status == "fail" {

@@ -104,6 +104,9 @@ func statusCmd(args []string) int {
 		if s.WaitingForKey {
 			need = "unlock"
 		}
+		if s.NotConfidential {
+			ver = "not confidential"
+		}
 		if s.VerifiedHostKey {
 			ver = "yes"
 			if s.LastVerified != nil {
@@ -144,12 +147,13 @@ func loadStatus() (tui.Status, error) {
 		return tui.Status{}, err
 	}
 	var list []struct {
-		Name   string `json:"name"`
-		ID     string `json:"id"`
-		State  string `json:"state"`
-		Reason string `json:"reason"`
-		Size   string `json:"size"`
-		URL    string `json:"https_url"`
+		Name         string `json:"name"`
+		ID           string `json:"id"`
+		State        string `json:"state"`
+		Reason       string `json:"reason"`
+		Size         string `json:"size"`
+		URL          string `json:"https_url"`
+		Confidential *bool  `json:"confidential"`
 	}
 	if err := json.Unmarshal(out, &list); err != nil {
 		return tui.Status{}, fmt.Errorf("ls --json: %w", err)
@@ -165,7 +169,7 @@ func loadStatus() (tui.Status, error) {
 	st := tui.Status{Configured: true, Entry: c.Entry, Sandboxes: []tui.Sandbox{}}
 	for _, v := range list {
 		s := tui.Sandbox{Name: v.Name, ID: v.ID, State: v.State, Reason: v.Reason, Size: v.Size, URL: v.URL,
-			WaitingForKey: v.State == stateWaitingForKey}
+			WaitingForKey: v.State == stateWaitingForKey, NotConfidential: v.Confidential != nil && !*v.Confidential}
 		// A record vouches for this sandbox only if it is of this ID: a
 		// name can be given again after a sandbox is gone.
 		seen := func(t time.Time) {
@@ -183,7 +187,7 @@ func loadStatus() (tui.Status, error) {
 		switch {
 		case s.WaitingForKey:
 			s.Next = tui.JoinLine([]string{prog, "unlock", s.Name})
-		case s.State == "running" && !s.VerifiedHostKey:
+		case s.State == "running" && !s.VerifiedHostKey && !s.NotConfidential:
 			s.Next = verifyLine(s.Name)
 		}
 		st.Sandboxes = append(st.Sandboxes, s)

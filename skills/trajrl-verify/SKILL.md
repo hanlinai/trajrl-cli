@@ -50,6 +50,8 @@ With `--json`, standard output is one object: `verdict` (`VERIFIED` or `NOT VERI
   (the image changed: `trajrl policy add FILE` only with a policy file the human trusts); a TCB
   level not UpToDate (the platform's to fix); the sandbox not running (`trajrl show NAME --json`).
   `REHEARSAL, NOT VERIFIED` comes from a test build only, never from a real one.
+  A GPU sandbox (`"confidential": false` in `trajrl show NAME --json`) is always `NOT VERIFIED`:
+  it is not a TD and has nothing to verify; its machine's provider can see its data.
 - **`REFUSED`** (from `new`, `start` or `unlock`, not from `verify`): the TD passed, but the disk
   it was given is not the one on the owner's record (an older or newer copy, a blank disk, another
   image), so the key was withheld and the sandbox stops. The message ends with the one command

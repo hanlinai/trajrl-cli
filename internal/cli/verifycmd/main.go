@@ -100,8 +100,9 @@ type Options struct {
 	// is -name, and flags may come after it.
 	ArgsAfterName bool
 	// OwnerDir, if set, adds -owner: -owner-key OwnerDir.
-	OwnerDir string
-	Ready    func(given map[string]bool, ownerDir string) []string
+	OwnerDir        string
+	Ready           func(given map[string]bool, ownerDir string) []string
+	NotConfidential func(name string) bool
 }
 
 // checks prints the verifier's account of the quote, one check a line.
@@ -379,6 +380,14 @@ func MainWith(args []string, opt Options) {
 	}
 	if parsed != nil {
 		parsed()
+	}
+	if opt.NotConfidential != nil && t.Name != "" && !given["entry"] && !given["addr"] && opt.NotConfidential(t.Name) {
+		why := t.Name + " is a non-confidential GPU sandbox: there is nothing to verify (no TD, no quote). Its machine's provider can see its data."
+		if *asJSON {
+			json.NewEncoder(os.Stdout).Encode(Verdict{Verdict: "NOT VERIFIED", Reason: why, CheckedAt: time.Now().UTC()})
+		}
+		fmt.Fprintf(os.Stderr, "%s: NOT VERIFIED: %s\n", prog, why)
+		os.Exit(1)
 	}
 	if opt.Ready != nil && (t.Name != "" || t.Addr != "") {
 		if pols := opt.Ready(given, *ownerDir); !given["policy"] {
