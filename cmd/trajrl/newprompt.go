@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/hanlinai/trajrl-cli/internal/attest"
@@ -111,7 +112,8 @@ func newFirst(args []string) []string {
 	case gpu:
 		picked = pickGPU(c)
 	case ask && !chosen:
-		picked = pickSize(c)
+		disk, _ := strconv.ParseInt(line.EntryValue("disk"), 0, 32)
+		picked = pickSize(c, max(0, int(disk)))
 	}
 	named, at := keycmd.NameOfNew(args)
 	if named == "" {

@@ -76,6 +76,16 @@ func keyDirOf(name, id string) (dir string) {
 	return dir
 }
 
+// recordDir is your own directory if it holds a record of sandboxes, or the first of the others that does; "" if none does.
+func recordDir() string {
+	for _, d := range allKeyDirs() {
+		if _, err := os.Stat(filepath.Join(d, "sandboxes.json")); err == nil {
+			return d
+		}
+	}
+	return ""
+}
+
 // subcommands is how many words after the command are not a sandbox's name; -1: none is.
 var subcommands = map[string]int{"new": -1, "proxy": -1, "key": -1, "recovery-key": -1, "policy": -1, "skills": -1, "auth": -1,
 	"keys": 1, "share": 1, "backup": 1, "snapshot": 1, "entry": 1}
@@ -187,7 +197,12 @@ func useKeyDir(args []string) {
 		rememberKeyDir(os.Getenv(keyDirEnv))
 	case subcommands[args[0]] < 0:
 	default:
-		if d := keyDirOf(sandboxOf(args), ""); d != "" && d != ownKeyDir {
+		name := sandboxOf(args)
+		d := keyDirOf(name, "")
+		if name == "" && args[0] == "known-hosts" {
+			d = recordDir()
+		}
+		if d != "" && d != ownKeyDir {
 			use(d)
 		}
 	}

@@ -11,11 +11,12 @@ var Tool = "sbxkey"
 // Command is the command line, under Tool, of sbxkey's command args, for
 // example "start web -accept-older 3". trajrl has every command of sbxkey
 // under the same words, except init, restore and backup-check, which are
-// its "key init", "key restore" and "key backup-check".
+// its "key init", "key restore" and "key backup-check"; "key passphrase"
+// is its own.
 func Command(args string) string {
 	if Tool != "sbxkey" {
 		switch first, _, _ := strings.Cut(args, " "); first {
-		case "init", "restore", "backup-check":
+		case "init", "restore", "backup-check", "passphrase":
 			return Tool + " key " + args
 		}
 	}

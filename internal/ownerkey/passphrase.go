@@ -129,12 +129,50 @@ func GivenPassphraseCmd() string {
 	return os.Getenv(PassphraseCmdEnv)
 }
 
+// Setting asks the place the owner chose for the key directory dir; set is
+// false when the owner types it. nil in the old tools.
+var Setting func(dir string, terminal bool) (p []byte, set bool, err error)
+
+// NewKey asks, on the terminal, who keeps the passphrase of the key about to
+// be made in dir. Without a pass the owner types it. keep puts it in its place
+// and comes before the key file is written; done comes after.
+var NewKey func(dir string) (pass []byte, keep, done func() error, err error)
+
+var fromSetting bool
+
+// Forget takes the setting away when a key file is made that no place of
+// NewKey has the passphrase of. nil in the old tools.
+var Forget func(dir string) error
+
+// Open opens the key file with pass. If pass came from the setting and does
+// not open it, the owner is asked on the terminal.
+func Open(path string, pass []byte) (*Master, error) {
+	m, err := LoadKeyFile(path, pass)
+	if !fromSetting || !errors.Is(err, ErrKeyFileAuth) {
+		return m, err
+	}
+	fromSetting = false
+	err = fmt.Errorf("%w; its passphrase came from the place you chose: %s changes it", err, Command("passphrase"))
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		return nil, err
+	}
+	fmt.Fprintf(os.Stderr, "%s: %v\n", Tool, err)
+	if pass, err = AskSecret("Passphrase of " + path + ": "); err != nil {
+		return nil, err
+	}
+	defer clear(pass)
+	return LoadKeyFile(path, pass)
+}
+
 type needsPassphrase struct{}
 
 func (needsPassphrase) Error() string {
 	msg := "the owner key needs its passphrase: give -passphrase-file or " + PassphraseFileEnv
 	if Tool != "sbxkey" {
 		msg += ", or a command that prints it, -passphrase-cmd or " + PassphraseCmdEnv
+	}
+	if Setting != nil {
+		msg += "; or choose once where it comes from: " + Command("passphrase")
 	}
 	return msg
 }
@@ -163,15 +201,30 @@ func GivenPassphrase(passFile string) (p []byte, given bool, err error) {
 
 // Passphrase is the owner key's passphrase, from the first of: passFile
 // (-passphrase-file), -passphrase-cmd, the file $TRAJRL_PASSPHRASE_FILE
-// names, the command $TRAJRL_PASSPHRASE_CMD, the terminal
-// (asked with prompt, without echo). There is no passphrase agent. Without
+// names, the command $TRAJRL_PASSPHRASE_CMD, the setting of the key
+// directory dir, the terminal (asked with prompt, without echo; also when
+// the setting's place fails). There is no passphrase agent. Without
 // any of them it is ErrNeedsPassphrase: a standard input that is not a
 // terminal is never read, so nothing waits on it.
-func Passphrase(passFile, prompt string) ([]byte, error) {
+func Passphrase(dir, passFile, prompt string) ([]byte, error) {
 	if p, given, err := GivenPassphrase(passFile); given {
 		return p, err
 	}
-	if !term.IsTerminal(int(os.Stdin.Fd())) {
+	terminal := term.IsTerminal(int(os.Stdin.Fd()))
+	if Setting != nil {
+		p, set, err := Setting(dir, terminal)
+		if err != nil {
+			err = fmt.Errorf("%w (%s changes where the passphrase comes from)", err, Command("passphrase"))
+		}
+		switch {
+		case set && (err == nil || !terminal):
+			fromSetting = err == nil
+			return p, err
+		case set:
+			fmt.Fprintf(os.Stderr, "%s: %v\n", Tool, err)
+		}
+	}
+	if !terminal {
 		return nil, ErrNeedsPassphrase
 	}
 	return AskSecret(prompt)
@@ -181,10 +234,10 @@ func Passphrase(passFile, prompt string) ([]byte, error) {
 // or from where Passphrase finds it.
 func OpenKeyFile(dir, passFile string) (*Master, error) {
 	path := KeyFileIn(dir)
-	pass, err := Passphrase(passFile, "Passphrase of "+path+": ")
+	pass, err := Passphrase(dir, passFile, "Passphrase of "+path+": ")
 	if err != nil {
 		return nil, err
 	}
 	defer clear(pass)
-	return LoadKeyFile(path, pass)
+	return Open(path, pass)
 }

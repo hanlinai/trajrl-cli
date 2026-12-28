@@ -1,6 +1,7 @@
 package ownerkey
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -15,7 +16,7 @@ func TestPBTThePassphraseComesFromTheFirstPlaceGiven(t *testing.T) {
 		t.Skip("the commands are sh's")
 	}
 	dir := t.TempDir()
-	defer func() { PassphraseCmd = "" }()
+	defer func() { PassphraseCmd, Setting = "", nil }()
 	in, err := os.Open(os.DevNull)
 	if err != nil {
 		t.Fatal(err)
@@ -78,8 +79,29 @@ func TestPBTThePassphraseComesFromTheFirstPlaceGiven(t *testing.T) {
 				want, bad, decided = "", false, false
 			}
 		}
-		got, err := Passphrase(passFile, "")
+		Setting = nil
+		settingFails := false
+		if Tool != "sbxkey" && rapid.Bool().Draw(rt, "a setting") {
+			set, fails := rapid.Bool().Draw(rt, "set"), rapid.Bool().Draw(rt, "its place fails")
+			text := secret.Draw(rt, "setting")
+			if set {
+				settingFails = fails && !decided
+				take(text, fails)
+			}
+			Setting = func(d string, terminal bool) ([]byte, bool, error) {
+				if d != dir || terminal {
+					rt.Errorf("asked for %q, terminal %v", d, terminal)
+				}
+				if set && fails {
+					return nil, true, os.ErrPermission
+				}
+				return []byte(text), set, nil
+			}
+		}
+		got, err := Passphrase(dir, passFile, "")
 		switch {
+		case settingFails && !errors.Is(err, os.ErrPermission):
+			rt.Fatalf("the place of the setting failed: %v", err)
 		case !decided && (err != ErrNeedsPassphrase || strings.Contains(err.Error(), "-cmd") != (Tool != "sbxkey")):
 			rt.Fatalf("%s, nothing given: %v", Tool, err)
 		case decided && bad && (err == nil || len(want) > 3 && strings.Contains(err.Error(), want)):

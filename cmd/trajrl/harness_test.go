@@ -18,12 +18,17 @@ import (
 	"testing"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/hanlinai/trajrl-cli/internal/ownerkey"
 )
 
 // In a child process started by trajrl (below), the test binary is trajrl.
 func TestMain(m *testing.M) {
 	if os.Getenv("TRAJRL_TEST_MAIN") == "1" {
 		os.Exit(run(os.Args[1:]))
+	}
+	for _, v := range []string{keyDirEnv, ownerkey.PassphraseFileEnv, ownerkey.PassphraseCmdEnv} {
+		os.Unsetenv(v)
 	}
 	if os.Getenv("TRAJRL_DIR") == "" {
 		d, err := os.MkdirTemp("", "trajrl-test-dir")

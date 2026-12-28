@@ -74,7 +74,7 @@ func TestPBTACommandUsesTheKeyDirectoryOfItsSandbox(t *testing.T) {
 			setCurrent(name)
 			how := rapid.SampledFrom([]string{"plain", "plain", "plain", "flag", "flag=", "env"}).Draw(rt, "how")
 			os.Unsetenv(keyDirEnv)
-			args := rapid.SampledFrom([][]string{{"unlock", name}, {"verify", name, "-owner"}, {"restart", name}, {"known-hosts", name}, {"rm", name, "--yes"},
+			args := rapid.SampledFrom([][]string{{"unlock", name}, {"verify", name, "-owner"}, {"restart", name}, {"known-hosts", name}, {"known-hosts"}, {"rm", name, "--yes"},
 				{"cp", name + ":/etc/hosts", "."}, {"exec", name, "--", "echo", "db"}, {"key", "init"}, {"keys", "sync", name}, {"share", "ssh", name, "alice"},
 				{"exec", "--", "echo", other}, {"ssh"}, {"ssh", "--", other}, {"ssh", name}, {"cp", other, ":/root/x"}, {"cp", ":/etc/hosts", other},
 				{"cp", other, name + ":/root/x"}, {"cp", name + ":/etc/hosts", other}, {"cp", "-mode", other, other, name + ":/x"}, {"exec", "-cwd", other, name, "--", "ls"},
@@ -92,6 +92,10 @@ func TestPBTACommandUsesTheKeyDirectoryOfItsSandbox(t *testing.T) {
 				how, at = "plain", 0
 				if args[0] != "key" && !(args[0] == "keys" && args[1] == "add" && args[2] == other) {
 					at = max(0, latest(known, name))
+				}
+				if len(args) == 1 && args[0] == "known-hosts" {
+					at = max(0, slices.IndexFunc(known, func(j int) bool { return has[j] != nil }))
+					at = known[at]
 				}
 			}
 			if !slices.Contains(known, at) {

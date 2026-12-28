@@ -10,7 +10,7 @@ import (
 )
 
 // Choice is one row of the machine picker: a cell for each column of its
-// header, and the line shown once it is picked. A row that is not Free is
+// header, and what is shown after the label once it is picked. A row that is not Free is
 // shown dimmed and cannot be chosen.
 type Choice struct {
 	Cells  []string
@@ -20,12 +20,13 @@ type Choice struct {
 
 // Pick asks, on the terminal, for one of rows with ↑↓ and enter. It
 // returns the row's index, or -1 when it was cancelled (esc, ctrl-c).
-func Pick(title string, header []string, rows []Choice) (int, error) {
+func Pick(label, title string, header []string, rows []Choice) (int, error) {
 	r := lipgloss.NewRenderer(os.Stderr)
 	// The background was asked of the terminal once already (Bubble Tea
 	// asks at its start): not again.
 	r.SetHasDarkBackground(lipgloss.HasDarkBackground())
 	m := newPick(title, header, rows, r)
+	m.label = label
 	fm, err := tea.NewProgram(m, tea.WithOutput(os.Stderr)).Run()
 	if err != nil {
 		return -1, err
@@ -34,7 +35,7 @@ func Pick(title string, header []string, rows []Choice) (int, error) {
 }
 
 type pick struct {
-	title            string
+	label, title     string
 	header           []string
 	rows             []Choice
 	cur, chosen, top int
@@ -44,7 +45,7 @@ type pick struct {
 }
 
 func newPick(title string, header []string, rows []Choice, r *lipgloss.Renderer) *pick {
-	m := &pick{title: title, header: header, rows: rows, cur: -1, chosen: -1, t: newTheme(r)}
+	m := &pick{label: "Machine", title: title, header: header, rows: rows, cur: -1, chosen: -1, t: newTheme(r)}
 	m.move(1)
 	return m
 }
@@ -107,7 +108,7 @@ func (m *pick) View() string {
 		if m.chosen < 0 {
 			return ""
 		}
-		return t.strong.Render("Machine:") + " " + m.rows[m.chosen].Picked + "\n"
+		return t.strong.Render(m.label+":") + " " + m.rows[m.chosen].Picked + "\n"
 	}
 	widths := make([]int, len(m.header))
 	for i, h := range m.header {

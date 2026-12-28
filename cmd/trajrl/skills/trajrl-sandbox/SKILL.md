@@ -35,7 +35,9 @@ These hold for every command below, with no exception:
 - **Always give NAME.** Without it, `ssh`, `exec` and `cp` use the sandbox current in the shell,
   and each command you run starts in a new shell that has none. `trajrl ls --json` lists the names.
 - Commands that ask for a passphrase (`new`, `start`, `restart`, `unlock`, `verify -owner`) need the human at
-  the terminal, or a `-passphrase-file FILE` or `-passphrase-cmd COMMAND` the human named.
+  the terminal, or a `-passphrase-file FILE` or `-passphrase-cmd COMMAND` the human named, unless
+  `trajrl key passphrase --json` says `from` is not `typed`: then they ask nothing. Choosing it is the human's:
+  `trajrl key passphrase`.
 
 ## Set up once
 

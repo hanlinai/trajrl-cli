@@ -163,7 +163,15 @@ func offersOn(c *config) ([]offer, bool) {
 	return all, true
 }
 
-func sizesToPick(sizes, offers []offer) (cpu []offer, gpu, gpuFree bool) {
+// hasDisk is whether the offer can be taken with a disk of gib; 0: none was asked for.
+func (s offer) hasDisk(gib int) bool {
+	if gib == 0 || s.DiskGiB == 0 {
+		return true
+	}
+	return gib == s.DiskGiB || gib < s.MaxDiskGiB && s.MaxDiskGiB > s.DiskGiB || gib == s.MaxDiskGiB
+}
+
+func sizesToPick(sizes, offers []offer, disk int) (cpu []offer, gpu, gpuFree bool) {
 	for _, o := range offers {
 		gpu, gpuFree = gpu || o.GPUs > 0, gpuFree || o.GPUs > 0 && o.free()
 	}
@@ -175,7 +183,7 @@ func sizesToPick(sizes, offers []offer) (cpu []offer, gpu, gpuFree bool) {
 		var own, bigger []offer
 		for _, o := range offers {
 			switch {
-			case o.GPUs > 0 || !o.free() || o.VCPUs < s.VCPUs || o.MemoryGiB < s.MemoryGiB:
+			case o.GPUs > 0 || !o.free() || !o.hasDisk(disk) || o.VCPUs < s.VCPUs || o.MemoryGiB < s.MemoryGiB:
 			case o.VCPUs == s.VCPUs && o.MemoryGiB == s.MemoryGiB:
 				own = append(own, o)
 			default:
@@ -209,7 +217,7 @@ func (s offer) diskFrom() string {
 	return fmt.Sprintf("%d GiB", s.DiskGiB)
 }
 
-func sizeRows(sizes []offer, gpu, gpuFree bool) []tui.Choice {
+func sizeRows(sizes []offer, gpu, gpuFree bool, disk int) []tui.Choice {
 	var rows []tui.Choice
 	for _, s := range sizes {
 		price := "-"
@@ -220,6 +228,9 @@ func sizeRows(sizes []offer, gpu, gpuFree bool) []tui.Choice {
 		}
 		if !s.free() {
 			price = "none free"
+			if disk > 0 {
+				price = fmt.Sprintf("none with %d GiB", disk)
+			}
 		}
 		rows = append(rows, tui.Choice{Free: s.free(), Picked: picked, Cells: []string{s.Name, fmt.Sprint(s.VCPUs), fmt.Sprintf("%d GiB", s.MemoryGiB), s.diskFrom(), price}})
 	}
@@ -233,14 +244,17 @@ func sizeRows(sizes []offer, gpu, gpuFree bool) []tui.Choice {
 	return rows
 }
 
-func pickSize(c *config) *offer {
+func pickSize(c *config, disk int) *offer {
 	offers, listed := offersOn(c)
 	if !listed {
 		return nil
 	}
-	sizes, gpu, gpuFree := sizesToPick(gpuSizes(c), offers)
-	rows := sizeRows(sizes, gpu, gpuFree)
+	sizes, gpu, gpuFree := sizesToPick(gpuSizes(c), offers, disk)
+	rows := sizeRows(sizes, gpu, gpuFree, disk)
 	if !slices.ContainsFunc(rows, func(r tui.Choice) bool { return r.Free }) {
+		if disk > 0 {
+			os.Exit(failNext(clierr.Failed, prog+" offers", "no free machine has a disk of %d GiB: leave --disk out, or give one of the disks listed; nothing was created. next: %s offers", disk, prog))
+		}
 		os.Exit(failNext(clierr.Failed, prog+" offers", "no machine is free now; try later. next: %s offers", prog))
 	}
 	i := pickRow("Select a size", []string{"SIZE", "vCPU", "MEMORY", "DISK", "PER HOUR"}, rows)
@@ -251,7 +265,7 @@ func pickSize(c *config) *offer {
 }
 
 func pickRow(title string, header []string, rows []tui.Choice) int {
-	i, err := tui.Pick(title, header, rows)
+	i, err := tui.Pick("Machine", title, header, rows)
 	if err != nil {
 		os.Exit(fail(1, "%v", err))
 	}
@@ -436,6 +450,10 @@ func diskNote(args []string, s offer) string {
 	switch {
 	case s.Machine == "" && asked == "" && s.MaxDiskGiB > s.DiskGiB:
 		return fmt.Sprintf("at least %d GiB, set by the machine it lands on; it does not grow", s.DiskGiB)
+	case s.Machine == "" && asked == "" && s.DiskGiB > 0 && s.GPUs == 0:
+		return fmt.Sprintf("%d GiB; it does not grow", s.DiskGiB)
+	case s.Machine == "" && asked != "" && s.GPUs == 0:
+		return asked + " GiB"
 	case s.DiskGiB > 0 && s.MaxDiskGiB <= s.DiskGiB:
 		return fmt.Sprintf("%d GiB, this machine's own: it is not chosen and does not grow", s.DiskGiB)
 	case asked != "":

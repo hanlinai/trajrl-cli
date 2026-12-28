@@ -28,14 +28,16 @@ import (
 	"github.com/hanlinai/trajrl-cli/internal/cli/keycmd"
 	"github.com/hanlinai/trajrl-cli/internal/cli/verifycmd"
 	"github.com/hanlinai/trajrl-cli/internal/ownerkey"
+	"github.com/hanlinai/trajrl-cli/internal/passsource"
 )
 
 // version is trajrl's version, set here in the source (no -X at build).
-const version = "0.7.17"
+const version = "0.7.18"
 
 const prog = "trajrl"
 
 func main() {
+	ownerkey.Setting, ownerkey.NewKey, ownerkey.Forget = passphraseSetting, newKeyPassphrase, passsource.Forget
 	autoUpdate(os.Args[1:])
 	os.Exit(run(os.Args[1:]))
 }
@@ -229,8 +231,11 @@ func keyOptions(c *config, argsAfterName bool) keycmd.Options {
 
 // keyCmd is "key init|restore|backup-check": sbxkey's.
 func keyCmd(args []string) int {
+	if len(args) > 1 && args[1] == "passphrase" {
+		return keyPassphraseCmd(args[1:])
+	}
 	if len(args) < 2 || !(args[1] == "init" || args[1] == "restore" || args[1] == "backup-check") {
-		return fail(2, "usage: %s key init|restore|backup-check [-dir DIR] [-passphrase-file FILE] [-from FILE]", prog)
+		return fail(2, "usage: %s key init|restore|backup-check [-dir DIR] [-passphrase-file FILE] [-from FILE] | key passphrase [bw|bws|op|keychain|command|typed [WHICH]]", prog)
 	}
 	keycmd.MainWith(args[1:], keyOptions(loadConfigOrEmpty(), false))
 	return 0

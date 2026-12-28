@@ -244,6 +244,7 @@ func (p *paths) String() string     { return strings.Join(*p, ",") }
 func (p *paths) Set(v string) error { *p = append(*p, v); return nil }
 
 type opts struct {
+	keep, kept                        func() error
 	dir, passFile, from               string
 	entry, entryKey, keyFile          string
 	policies, knownHosts, env         paths
@@ -537,8 +538,13 @@ func passphrase(o *opts, isNew bool) ([]byte, error) {
 	case !isNew:
 		// -passphrase-file, $TRAJRL_PASSPHRASE_FILE, the terminal; never a
 		// wait on a stdin that is not one (ErrNeedsPassphrase).
-		p, err = ownerkey.Passphrase(o.passFile, "Passphrase of "+o.keyPath+": ")
+		p, err = ownerkey.Passphrase(o.dir, o.passFile, "Passphrase of "+o.keyPath+": ")
 	default:
+		if ownerkey.NewKey != nil && isTerminal() {
+			if p, o.keep, o.kept, err = ownerkey.NewKey(o.dir); err != nil || p != nil {
+				break
+			}
+		}
 		if p, err = askSecret(fmt.Sprintf("New passphrase for the key file (at least %d characters): ", ownerkey.MinPassphrase)); err != nil {
 			return nil, err
 		}
@@ -559,12 +565,33 @@ func passphrase(o *opts, isNew bool) ([]byte, error) {
 	return p, nil
 }
 
+func writeKey(o *opts, m *ownerkey.Master, pass []byte) error {
+	if _, err := os.Lstat(o.keyPath); err == nil {
+		return fmt.Errorf("%s exists; a key file is never written over", o.keyPath)
+	}
+	if o.keep != nil {
+		if err := o.keep(); err != nil {
+			return fmt.Errorf("%w; no key file was written", err)
+		}
+	}
+	if err := m.WriteKeyFile(o.keyPath, pass); err != nil {
+		return err
+	}
+	if o.kept != nil {
+		return o.kept()
+	}
+	if ownerkey.Forget != nil {
+		return ownerkey.Forget(o.dir)
+	}
+	return nil
+}
+
 func loadMaster(o *opts) (*ownerkey.Master, error) {
 	pass, err := passphrase(o, false)
 	if err != nil {
 		return nil, err
 	}
-	return ownerkey.LoadKeyFile(o.keyPath, pass)
+	return ownerkey.Open(o.keyPath, pass)
 }
 
 func randIndex(n int) int {
@@ -636,11 +663,14 @@ It is shown once. (Letters I, L read as 1, O as 0; case does not matter.)
 		}
 		fmt.Fprintln(os.Stderr, "That does not match what was shown. Check what you wrote down.")
 	}
-	if err := m.WriteKeyFile(o.keyPath, pass); err != nil {
+	if err := writeKey(o, m, pass); err != nil {
 		return err
 	}
 	fmt.Printf("\nKey file written: %s (sealed under your passphrase, mode 0600).\n"+
 		"Keep a copy of it too. Check your written phrase any time with: %s\n", o.keyPath, ownerkey.Command("backup-check"))
+	if ownerkey.Setting != nil && o.keep == nil {
+		fmt.Println("To take its passphrase from Bitwarden, 1Password, the system keychain or another tool instead of typing it: " + ownerkey.Command("passphrase"))
+	}
 	return nil
 }
 
@@ -697,7 +727,7 @@ func restore(o *opts) error {
 	if err != nil {
 		return err
 	}
-	if err := m.WriteKeyFile(o.keyPath, pass); err != nil {
+	if err := writeKey(o, m, pass); err != nil {
 		return err
 	}
 	fmt.Printf("Key file rebuilt: %s. The records of your sandboxes are not in the phrase: the next start of each\n"+

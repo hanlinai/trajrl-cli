@@ -28,7 +28,7 @@ func TestPBTOneRowForEachSizeHoweverManyMachines(t *testing.T) {
 			s := rapid.SampledFrom(shapes).Draw(t, "shape")
 			disk := rapid.IntRange(16, 40).Draw(t, "disk")
 			p := cent(s[0], s[1])
-			o := offer{ID: fmt.Sprintf("m-%d:%s", i, proto.ShapeName(s[0], s[1])), Machine: fmt.Sprint("m-", i), VCPUs: s[0], MemoryGiB: s[1], Free: &free, DiskGiB: disk, MaxDiskGiB: disk, PerHour: &p, Currency: "USD"}
+			o := offer{ID: fmt.Sprintf("m-%d:%s", i, proto.ShapeName(s[0], s[1])), Machine: fmt.Sprint("m-", i), VCPUs: s[0], MemoryGiB: s[1], Free: &free, DiskGiB: disk, MaxDiskGiB: disk + rapid.SampledFrom([]int{0, 0, 20}).Draw(t, "room"), PerHour: &p, Currency: "USD"}
 			if rapid.IntRange(0, 4).Draw(t, "gpu") == 0 {
 				o.GPUs, o.VCPUs, o.MemoryGiB = 8, 100, 400
 			}
@@ -37,8 +37,12 @@ func TestPBTOneRowForEachSizeHoweverManyMachines(t *testing.T) {
 			}
 			offers = append(offers, o)
 		}
-		cpu, gpu, gpuFree := sizesToPick(sizes, offers)
-		rows := sizeRows(cpu, gpu, gpuFree)
+		ask := 0
+		if rapid.Bool().Draw(t, "--disk") {
+			ask = rapid.IntRange(14, 64).Draw(t, "asked")
+		}
+		cpu, gpu, gpuFree := sizesToPick(sizes, offers, ask)
+		rows := sizeRows(cpu, gpu, gpuFree, ask)
 		anyGPU, freeGPU := false, false
 		for _, o := range offers {
 			if o.GPUs > 0 {
@@ -62,6 +66,9 @@ func TestPBTOneRowForEachSizeHoweverManyMachines(t *testing.T) {
 			for _, pass := range []bool{true, false} {
 				for _, o := range offers {
 					same := o.VCPUs == s[0] && o.MemoryGiB == s[1]
+					if ask != 0 && ask != o.DiskGiB && (o.MaxDiskGiB == o.DiskGiB || ask > o.MaxDiskGiB) {
+						continue
+					}
 					if o.GPUs > 0 || !o.free() || o.VCPUs < s[0] || o.MemoryGiB < s[1] || same != pass || !pass && exact {
 						continue
 					}
@@ -75,13 +82,20 @@ func TestPBTOneRowForEachSizeHoweverManyMachines(t *testing.T) {
 				t.Fatalf("%v: %+v, a machine holds it: %v", s, r, holds)
 			}
 			if !holds {
-				if r.Cells[4] != "none free" {
+				if ask == 0 && r.Cells[4] != "none free" || ask != 0 && !strings.Contains(r.Cells[4], fmt.Sprint("none with ", ask)) {
 					t.Fatalf("%v is taken and shows %q", s, r.Cells[4])
 				}
 				continue
 			}
 			if cpu[i].DiskGiB != least || !strings.Contains(r.Cells[3], fmt.Sprint(least)) {
 				t.Fatalf("%v promises a disk of %q, the least is %d", s, r.Cells[3], least)
+			}
+			note := diskNote([]string{"new", "web"}, cpu[i])
+			if ask != 0 {
+				note = diskNote([]string{"new", "web", "--disk", fmt.Sprint(ask)}, cpu[i])
+			}
+			if strings.Contains(note, "machine's own") || !strings.Contains(note, fmt.Sprint(max(ask, least*(1-min(ask, 1))))) {
+				t.Fatalf("%v, asked for %d, least %d: the page says %q", s, ask, least, note)
 			}
 			if r.Cells[4] != money("USD", cent(s[0], s[1])) {
 				t.Fatalf("%v at %q", s, r.Cells[4])
