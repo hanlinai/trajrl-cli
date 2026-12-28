@@ -32,7 +32,7 @@ import (
 )
 
 // version is trajrl's version, set here in the source (no -X at build).
-const version = "0.7.18"
+const version = "0.7.19"
 
 const prog = "trajrl"
 
@@ -234,8 +234,11 @@ func keyCmd(args []string) int {
 	if len(args) > 1 && args[1] == "passphrase" {
 		return keyPassphraseCmd(args[1:])
 	}
+	if len(args) > 1 && args[1] == "replace" {
+		return keyReplaceCmd(args[1:])
+	}
 	if len(args) < 2 || !(args[1] == "init" || args[1] == "restore" || args[1] == "backup-check") {
-		return fail(2, "usage: %s key init|restore|backup-check [-dir DIR] [-passphrase-file FILE] [-from FILE] | key passphrase [bw|bws|op|keychain|command|typed [WHICH]]", prog)
+		return fail(2, "usage: %s key init|restore|backup-check [-dir DIR] [-passphrase-file FILE] [-from FILE] | key passphrase [bw|bws|op|keychain|command|typed [WHICH]] | key replace NAME -to DIR [-y]", prog)
 	}
 	keycmd.MainWith(args[1:], keyOptions(loadConfigOrEmpty(), false))
 	return 0

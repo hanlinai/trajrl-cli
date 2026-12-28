@@ -115,7 +115,7 @@ func givenDir(args []string) string {
 // valueFlags are the flags of the commands above whose value is the next word.
 var valueFlags = strings.Fields(`accept-newer accept-older accept-shape addr agent agent-provider authorized-keys connect cwd dir domain e entry entry-key env from
 	host i id image known-host mode name owner-key passphrase-cmd passphrase-file pin pins policy prompt prompt-file record registry-auth
-	sandbox save-refused-quote setup-script shape sign-with ssh ssh-known-hosts timeout wait`)
+	sandbox save-refused-quote setup-script shape sign-with ssh ssh-known-hosts timeout to wait`)
 
 // sandboxOf is the sandbox the command is about: the one it names, or for
 // ssh, exec and cp without one the shell's current sandbox; "" if none.
