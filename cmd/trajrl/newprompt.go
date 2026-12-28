@@ -107,8 +107,11 @@ func newFirst(args []string) []string {
 	}
 	c := loadConfigOrEmpty()
 	var picked *offer
-	if gpu || ask && !chosen {
-		picked = pickOffer(c, gpu)
+	switch {
+	case gpu:
+		picked = pickGPU(c)
+	case ask && !chosen:
+		picked = pickSize(c)
 	}
 	named, at := keycmd.NameOfNew(args)
 	if named == "" {
@@ -169,6 +172,9 @@ func newFirst(args []string) []string {
 		}
 		if pf := line.OwnValue("passphrase-file"); pf != "" {
 			ki = append(ki, "-passphrase-file", pf)
+		}
+		if pc := line.OwnValue("passphrase-cmd"); pc != "" {
+			ki = append(ki, "-passphrase-cmd", pc)
 		}
 		keyCmd(ki)
 		fmt.Fprintln(os.Stderr)

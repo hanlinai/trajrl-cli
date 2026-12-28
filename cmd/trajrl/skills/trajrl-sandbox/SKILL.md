@@ -35,7 +35,7 @@ These hold for every command below, with no exception:
 - **Always give NAME.** Without it, `ssh`, `exec` and `cp` use the sandbox current in the shell,
   and each command you run starts in a new shell that has none. `trajrl ls --json` lists the names.
 - Commands that ask for a passphrase (`new`, `start`, `restart`, `unlock`, `verify -owner`) need the human at
-  the terminal, or a `-passphrase-file FILE` the human named.
+  the terminal, or a `-passphrase-file FILE` or `-passphrase-cmd COMMAND` the human named.
 
 ## Set up once
 
@@ -67,7 +67,7 @@ accept it. Report the message to the human; it is theirs to decide (rules above)
 A GPU sandbox is a whole GPU machine rented by the hour, and it is **not confidential**: no TD,
 no disk key, no launch policy. Tell the human, with its price, before asking for the yes (rules
 above): "Not confidential: the machine's provider can see your data. Your data lives only on this
-machine." A stopped one pays its running price; it is kept 24 hours after the balance runs out;
+machine." A stopped one pays its running price; it is removed with its data at once when the balance runs out;
 renting one needs a balance of 24 hours of its price.
 
 - `trajrl new NAME --offer MACHINE:MODELxN -y --json` returns when it runs, with the account's SSH

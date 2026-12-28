@@ -1,6 +1,7 @@
 package ownerkey
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -93,21 +94,82 @@ func ReadHidden(fd int) ([]byte, error) {
 // passphrase file, for a program that runs trajrl without a terminal.
 const PassphraseFileEnv = "TRAJRL_PASSPHRASE_FILE"
 
+// PassphraseCmdEnv names a command that prints the passphrase.
+const PassphraseCmdEnv = "TRAJRL_PASSPHRASE_CMD"
+
+// PassphraseCmd is -passphrase-cmd.
+var PassphraseCmd string
+
+// RunPassphraseCmd runs command with the system's shell and returns what it
+// prints, without the line end.
+func RunPassphraseCmd(command string) ([]byte, error) {
+	c := shell(command)
+	c.Stderr = os.Stderr
+	b, err := c.Output()
+	if err != nil {
+		clear(b)
+		return nil, fmt.Errorf("the passphrase command failed: %w", err)
+	}
+	p := bytes.TrimRight(b, "\r\n")
+	if len(p) == 0 {
+		return nil, errors.New("the passphrase command printed nothing")
+	}
+	return p, nil
+}
+
+// GivenPassphraseCmd is the command of -passphrase-cmd, or the one in the
+// environment; the old tools have neither.
+func GivenPassphraseCmd() string {
+	switch {
+	case Tool == "sbxkey":
+		return ""
+	case PassphraseCmd != "":
+		return PassphraseCmd
+	}
+	return os.Getenv(PassphraseCmdEnv)
+}
+
+type needsPassphrase struct{}
+
+func (needsPassphrase) Error() string {
+	msg := "the owner key needs its passphrase: give -passphrase-file or " + PassphraseFileEnv
+	if Tool != "sbxkey" {
+		msg += ", or a command that prints it, -passphrase-cmd or " + PassphraseCmdEnv
+	}
+	return msg
+}
+
 // ErrNeedsPassphrase: the owner key's passphrase was given neither way and
 // there is no terminal to ask on (trajrl's exit status 3).
-var ErrNeedsPassphrase = errors.New("the owner key needs its passphrase: give -passphrase-file or " + PassphraseFileEnv)
+var ErrNeedsPassphrase error = needsPassphrase{}
+
+// GivenPassphrase is Passphrase without the terminal; given is false when
+// nothing says where the passphrase is.
+func GivenPassphrase(passFile string) (p []byte, given bool, err error) {
+	switch file, cmd := os.Getenv(PassphraseFileEnv), GivenPassphraseCmd(); {
+	case passFile != "":
+		p, err = ReadPassphraseFile(passFile)
+	case PassphraseCmd != "" && cmd != "":
+		p, err = RunPassphraseCmd(cmd)
+	case file != "":
+		p, err = ReadPassphraseFile(file)
+	case cmd != "":
+		p, err = RunPassphraseCmd(cmd)
+	default:
+		return nil, false, nil
+	}
+	return p, true, err
+}
 
 // Passphrase is the owner key's passphrase, from the first of: passFile
-// (-passphrase-file), the file $TRAJRL_PASSPHRASE_FILE names, the terminal
+// (-passphrase-file), -passphrase-cmd, the file $TRAJRL_PASSPHRASE_FILE
+// names, the command $TRAJRL_PASSPHRASE_CMD, the terminal
 // (asked with prompt, without echo). There is no passphrase agent. Without
 // any of them it is ErrNeedsPassphrase: a standard input that is not a
 // terminal is never read, so nothing waits on it.
 func Passphrase(passFile, prompt string) ([]byte, error) {
-	if passFile == "" {
-		passFile = os.Getenv(PassphraseFileEnv)
-	}
-	if passFile != "" {
-		return ReadPassphraseFile(passFile)
+	if p, given, err := GivenPassphrase(passFile); given {
+		return p, err
 	}
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
 		return nil, ErrNeedsPassphrase

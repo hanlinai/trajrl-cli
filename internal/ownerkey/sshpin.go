@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 // The owner's ssh and the host keys this tool has recorded (#114).
@@ -116,11 +117,16 @@ const sshMirrorHeader = "# Written by sbxkey: the SSH host keys of your sandboxe
 	"# them at their first boots. Rewritten at every unlock, from sbxkey's record:\n" +
 	"# lines of your own belong in known_hosts, not here.\n"
 
+type mirrorLine struct {
+	host, line string
+	at         time.Time
+}
+
 // mirrorLines are the known_hosts lines of the mirror and the names they
 // are for: for every sandbox on record with an SSH host key, by name, one
 // line for NAME and, with a domain, one for NAME.DOMAIN. The caller holds
 // s.mu.
-func (s *State) mirrorLines(domain string) (lines, names []string) {
+func (s *State) mirrorLines(domain string) (lines []mirrorLine, names []string) {
 	for _, r := range s.doc.Sandboxes {
 		if ValidName(r.Name) && r.SSHHostKey != "" {
 			names = append(names, r.Name)
@@ -130,19 +136,20 @@ func (s *State) mirrorLines(domain string) (lines, names []string) {
 	var kept []string
 	for _, name := range names {
 		var key string
+		var at time.Time
 		for _, r := range s.doc.Sandboxes {
 			if r.Name == name {
-				key = r.SSHHostKey
+				key, at = r.SSHHostKey, r.Updated
 			}
 		}
-		var own []string
+		var own []mirrorLine
 		for _, h := range SandboxHosts(name, domain) {
 			line, err := KnownHostsLine([]string{h}, key)
 			if err != nil {
 				own = nil
 				break
 			}
-			own = append(own, line)
+			own = append(own, mirrorLine{h, line, at})
 		}
 		if own != nil {
 			lines, kept = append(lines, own...), append(kept, name)
@@ -151,8 +158,43 @@ func (s *State) mirrorLines(domain string) (lines, names []string) {
 	return lines, kept
 }
 
+// MirrorsToo are the other directories whose sandboxes the mirror holds.
+var MirrorsToo = func() []string { return nil }
+
+// MirrorLock is held while a mirror of several directories is written, so
+// that of two writers the later one has read what the first one recorded.
+var MirrorLock string
+
+// Lock waits for the lock of the file path, made if there is none.
+func Lock(path string) (done func(), err error) {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockFile(f); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { unlockFile(f); f.Close() }, nil
+}
+
+func (s *State) others() (lines []mirrorLine) {
+	seen := map[string]bool{filepath.Clean(filepath.Dir(s.path)): true}
+	for _, d := range MirrorsToo() {
+		if d = filepath.Clean(d); seen[d] {
+			continue
+		}
+		seen[d] = true
+		if o, err := OpenState(filepath.Join(d, filepath.Base(s.path)), filepath.Join(d, "known_hosts")); err == nil {
+			l, _ := o.mirrorLines(o.doc.Domain)
+			lines = append(lines, l...)
+		}
+	}
+	return lines
+}
+
 // WriteSSHMirror writes the mirror to path, atomically: exactly the lines
-// of the sandboxes on record now, read from the state file under its lock,
+// of the sandboxes on record now (and those of MirrorsToo), read from the state file under its lock,
 // so that of two runs side by side neither leaves the other's sandbox out.
 // It makes the directory if there is none. It returns the names it wrote
 // keys for.
@@ -164,6 +206,16 @@ func (s *State) WriteSSHMirror(path, domain string) ([]string, error) {
 		}
 		domain = d
 	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	if MirrorLock != "" {
+		done, err := Lock(MirrorLock)
+		if err != nil {
+			return nil, err
+		}
+		defer done()
+	}
 	unlock, err := s.lock()
 	if err != nil {
 		return nil, err
@@ -173,12 +225,20 @@ func (s *State) WriteSSHMirror(path, domain string) ([]string, error) {
 		return nil, err
 	}
 	lines, names := s.mirrorLines(domain)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, err
+	at := map[string]int{}
+	for i, l := range lines {
+		at[l.host] = i
+	}
+	for _, l := range s.others() {
+		if i, ok := at[l.host]; !ok {
+			at[l.host], lines = len(lines), append(lines, l)
+		} else if l.at.After(lines[i].at) {
+			lines[i] = l
+		}
 	}
 	body := sshMirrorHeader
-	if len(lines) > 0 {
-		body += strings.Join(lines, "\n") + "\n"
+	for _, l := range lines {
+		body += l.line + "\n"
 	}
 	return names, writeAtomic(path, []byte(body), 0o600)
 }

@@ -75,7 +75,7 @@ func (p *sshPin) resolve(dir string) error {
 	case "":
 		// One state, one file: only sbxkey's own directory writes ~/.ssh.
 		home, err := os.UserHomeDir()
-		if err == nil && filepath.Clean(dir) == filepath.Clean(defaultDir()) {
+		if err == nil && absolute(dir) == absolute(defaultDir()) {
 			p.mirror = filepath.Join(home, ".ssh", "sbx_known_hosts")
 		}
 	default:
@@ -239,4 +239,11 @@ func knownHosts(o *opts, args []string) error {
 		}
 	}
 	return nil
+}
+
+func absolute(dir string) string {
+	if a, err := filepath.Abs(dir); err == nil {
+		return a
+	}
+	return filepath.Clean(dir)
 }

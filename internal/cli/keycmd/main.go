@@ -231,6 +231,10 @@ func renderUsage(s string) string {
 	for _, c := range []string{"init", "restore", "backup-check"} {
 		pairs = append(pairs, old+" "+c, ownerkey.Command(c))
 	}
+	pairs = append(pairs, "  -dir DIR -passphrase-file FILE\n", `  -dir DIR -passphrase-file FILE
+  -passphrase-cmd COMMAND                              a command that prints the passphrase, such as your
+                                                       password manager's ($`+ownerkey.PassphraseCmdEnv+`: the same)
+`)
 	return strings.NewReplacer(append(pairs, old+" ", ownerkey.Tool+" ")...).Replace(s)
 }
 
@@ -379,6 +383,9 @@ func withoutOwnUnlock(out, name string) string {
 func defineFlags(fs *flag.FlagSet, o *opts, cmd string, boot, jsonFlag bool) (parsed func()) {
 	fs.StringVar(&o.dir, "dir", defaultDir(), "where the key file, the state and known_hosts are")
 	fs.StringVar(&o.passFile, "passphrase-file", "", "a file only you can read holding the key file's passphrase (default: asked on the terminal)")
+	if ownerkey.Tool != "sbxkey" {
+		fs.StringVar(&ownerkey.PassphraseCmd, "passphrase-cmd", "", "a command that prints the key file's passphrase, such as your password manager's (run by your shell; what it prints is not shown)")
+	}
 	if cmd == "restore" {
 		fs.StringVar(&o.from, "from", "", "the disk key file the website gave you (JSON with recovery_phrase), or a file holding the phrase (default: asked on the terminal)")
 	}
@@ -520,14 +527,17 @@ func askSecret(prompt string) ([]byte, error) { return ownerkey.AskSecret(prompt
 
 func passphrase(o *opts, isNew bool) ([]byte, error) {
 	var p []byte
+	var given bool
 	var err error
+	if isNew && (o.passFile != "" || ownerkey.Tool != "sbxkey") {
+		p, given, err = ownerkey.GivenPassphrase(o.passFile)
+	}
 	switch {
-	case o.passFile != "":
-		p, err = ownerkey.ReadPassphraseFile(o.passFile)
+	case given:
 	case !isNew:
 		// -passphrase-file, $TRAJRL_PASSPHRASE_FILE, the terminal; never a
 		// wait on a stdin that is not one (ErrNeedsPassphrase).
-		p, err = ownerkey.Passphrase("", "Passphrase of "+o.keyPath+": ")
+		p, err = ownerkey.Passphrase(o.passFile, "Passphrase of "+o.keyPath+": ")
 	default:
 		if p, err = askSecret(fmt.Sprintf("New passphrase for the key file (at least %d characters): ", ownerkey.MinPassphrase)); err != nil {
 			return nil, err

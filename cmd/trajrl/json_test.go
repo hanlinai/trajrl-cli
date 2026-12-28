@@ -135,7 +135,7 @@ func TestPassphraseNoTerminal(t *testing.T) {
 	t.Setenv("TRAJRL_PASSPHRASE_FILE", "")
 	testPolicy(t, filepath.Join(policyDir(), "img.json"), "1")
 	ownerKeyFile(t, h, "a passphrase of length")
-	const msg = "the owner key needs its passphrase: give -passphrase-file or TRAJRL_PASSPHRASE_FILE"
+	const msg = "the owner key needs its passphrase: give -passphrase-file or TRAJRL_PASSPHRASE_FILE, or a command that prints it, -passphrase-cmd or TRAJRL_PASSPHRASE_CMD"
 	for _, args := range [][]string{{"unlock", "web", "--json"}, {"start", "--json", "web"}, {"new", "web", "--size", "small", "--json"}} {
 		out, errs, code := trajrl(t, "a passphrase of length\n", args...)
 		if code != 3 || out != "" || lastLine(errs) != `{"error":"`+msg+`","code":3}` {

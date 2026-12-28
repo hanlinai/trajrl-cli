@@ -321,6 +321,7 @@ func MainWith(args []string, opt Options) {
 	var owner *bool
 	if opt.OwnerDir != "" {
 		owner = fs.Bool("owner", false, "the sandbox must have been unlocked with your key (the key file in "+opt.OwnerDir+"): -owner-key "+opt.OwnerDir)
+		fs.StringVar(&ownerkey.PassphraseCmd, "passphrase-cmd", "", "a command that prints the key file's passphrase, such as your password manager's (run by your shell; what it prints is not shown)")
 	}
 	shape := fs.String("shape", "", "with -addr: the TD's vCPUs and GiB of memory as 4c16g, for a launch policy that is computed from them")
 	passFile := fs.String("passphrase-file", "", "with -owner-key: a file only you can read holding the key file's passphrase (default: asked on the terminal)")
@@ -412,7 +413,7 @@ func MainWith(args []string, opt Options) {
 	if *ownerDir != "" {
 		m, err := ownerkey.OpenKeyFile(*ownerDir, *passFile)
 		if auto && errors.Is(err, ownerkey.ErrNeedsPassphrase) {
-			err = clierr.With(clierr.NeedsOwner, fmt.Errorf("%s was unlocked with your key, so its RTMR3 is checked against the value your key gives it, and that needs your key file's passphrase: run this on a terminal, or give -passphrase-file FILE or %s", t.Name, ownerkey.PassphraseFileEnv))
+			err = clierr.With(clierr.NeedsOwner, fmt.Errorf("%s was unlocked with your key, so its RTMR3 is checked against the value your key gives it, and that needs your key file's passphrase: run this on a terminal, or give -passphrase-file FILE or %s, or -passphrase-cmd COMMAND or %s", t.Name, ownerkey.PassphraseFileEnv, ownerkey.PassphraseCmdEnv))
 		}
 		if err != nil {
 			die(err)

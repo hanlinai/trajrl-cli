@@ -52,16 +52,17 @@ func verifyAll(c *config, rest []string) int {
 		switch {
 		case a == "-owner" || a == "--owner" || strings.HasPrefix(a, "-owner-key") || strings.HasPrefix(a, "--owner-key"):
 			owner = true
-		case strings.HasPrefix(a, "-passphrase-file") || strings.HasPrefix(a, "--passphrase-file"):
+		case strings.HasPrefix(a, "-passphrase-file") || strings.HasPrefix(a, "--passphrase-file"),
+			strings.HasPrefix(a, "-passphrase-cmd") || strings.HasPrefix(a, "--passphrase-cmd"):
 			pass = true
 		}
 	}
-	if !pass && os.Getenv(ownerkey.PassphraseFileEnv) == "" {
+	if !pass && os.Getenv(ownerkey.PassphraseFileEnv) == "" && os.Getenv(ownerkey.PassphraseCmdEnv) == "" {
 		if owner {
-			return fail(clierr.NeedsOwner, "verify --all -owner asks for no passphrase: give -passphrase-file FILE or %s", ownerkey.PassphraseFileEnv)
+			return fail(clierr.NeedsOwner, "verify --all -owner asks for no passphrase: give -passphrase-file FILE or %s, or -passphrase-cmd COMMAND or %s", ownerkey.PassphraseFileEnv, ownerkey.PassphraseCmdEnv)
 		}
 		if _, err := os.Stat(ownerkey.KeyFileIn(keycmd.DefaultDir())); err == nil {
-			return fail(clierr.NeedsOwner, "verify --all checks the sandboxes you unlocked against your key, and asks for no passphrase: give -passphrase-file FILE or %s", ownerkey.PassphraseFileEnv)
+			return fail(clierr.NeedsOwner, "verify --all checks the sandboxes you unlocked against your key, and asks for no passphrase: give -passphrase-file FILE or %s, or -passphrase-cmd COMMAND or %s", ownerkey.PassphraseFileEnv, ownerkey.PassphraseCmdEnv)
 		}
 	}
 	out, err := entryOutput(c, "ls", "--json")

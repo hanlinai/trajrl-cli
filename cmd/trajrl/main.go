@@ -31,7 +31,7 @@ import (
 )
 
 // version is trajrl's version, set here in the source (no -X at build).
-const version = "0.7.16"
+const version = "0.7.17"
 
 const prog = "trajrl"
 
@@ -90,6 +90,9 @@ func run(args []string) int {
 	}
 	if rehearsalScreen != nil {
 		args = rehearsalScreen(args)
+	}
+	if len(args) == 0 || args[0] != "sbxkey" && args[0] != "sbxverify" && args[0] != "sbxapi" {
+		useKeyDir(args)
 	}
 	if len(args) == 0 {
 		return noArgs()

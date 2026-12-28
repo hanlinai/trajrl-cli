@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -181,6 +182,12 @@ func loadStatus() (tui.Status, error) {
 		if p, ok := pins.Sandboxes[v.Name]; ok && p.HostKey != "" && p.ID == v.ID {
 			seen(p.Verified)
 		}
+		owner := owner
+		if d := keyDirOf(v.Name, v.ID); d != "" {
+			if st, err := ownerkey.OpenState(filepath.Join(d, "sandboxes.json"), filepath.Join(d, "known_hosts")); err == nil {
+				owner = st
+			}
+		}
 		if r := owner.ByName(v.Name); r != nil && r.ID == v.ID && r.SSHHostKey != "" && r.Policy != "" {
 			seen(r.Updated)
 		}
@@ -197,7 +204,11 @@ func loadStatus() (tui.Status, error) {
 
 func verifyLine(name string) string {
 	verify := []string{prog, "verify", name}
-	if _, err := os.Stat(ownerkey.KeyFileIn(keycmd.DefaultDir())); err == nil {
+	d := keyDirOf(name, "")
+	if d == "" {
+		d = keycmd.DefaultDir()
+	}
+	if _, err := os.Stat(ownerkey.KeyFileIn(d)); err == nil {
 		verify = append(verify, "-owner")
 	}
 	return tui.JoinLine(verify)

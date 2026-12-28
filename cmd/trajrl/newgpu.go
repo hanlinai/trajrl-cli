@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/hanlinai/trajrl-cli/internal/cli/clierr"
@@ -162,15 +163,110 @@ func offersOn(c *config) ([]offer, bool) {
 	return all, true
 }
 
-// pickOffer asks for one of the machines on offer, in a terminal (gpuOnly:
-// of the GPU machines); it stops trajrl when there is none to pick, or
-// when the pick is cancelled.
-func pickOffer(c *config, gpuOnly bool) *offer {
+func sizesToPick(sizes, offers []offer) (cpu []offer, gpu, gpuFree bool) {
+	for _, o := range offers {
+		gpu, gpuFree = gpu || o.GPUs > 0, gpuFree || o.GPUs > 0 && o.free()
+	}
+	for _, s := range sizes {
+		if s.GPUs > 0 {
+			continue
+		}
+		s.Name = proto.ShapeName(s.VCPUs, s.MemoryGiB)
+		var own, bigger []offer
+		for _, o := range offers {
+			switch {
+			case o.GPUs > 0 || !o.free() || o.VCPUs < s.VCPUs || o.MemoryGiB < s.MemoryGiB:
+			case o.VCPUs == s.VCPUs && o.MemoryGiB == s.MemoryGiB:
+				own = append(own, o)
+			default:
+				bigger = append(bigger, o)
+			}
+		}
+		if len(own) == 0 {
+			own = bigger
+		}
+		free := len(own)
+		s.Free, s.DiskGiB, s.MaxDiskGiB = &free, 0, 0
+		for i, o := range own {
+			if i == 0 || o.DiskGiB < s.DiskGiB {
+				s.DiskGiB = o.DiskGiB
+			}
+			s.MaxDiskGiB = max(s.MaxDiskGiB, o.DiskGiB, o.MaxDiskGiB)
+			s.Currency = o.Currency
+		}
+		cpu = append(cpu, s)
+	}
+	return cpu, gpu, gpuFree
+}
+
+func (s offer) diskFrom() string {
+	switch {
+	case s.DiskGiB == 0:
+		return "-"
+	case s.MaxDiskGiB > s.DiskGiB:
+		return fmt.Sprintf("from %d GiB", s.DiskGiB)
+	}
+	return fmt.Sprintf("%d GiB", s.DiskGiB)
+}
+
+func sizeRows(sizes []offer, gpu, gpuFree bool) []tui.Choice {
+	var rows []tui.Choice
+	for _, s := range sizes {
+		price := "-"
+		picked := fmt.Sprintf("%s · %d vCPU · %d GiB", s.Name, s.VCPUs, s.MemoryGiB)
+		if s.PerHour != nil {
+			price = money(s.Currency, *s.PerHour)
+			picked += " · " + price + " / hour"
+		}
+		if !s.free() {
+			price = "none free"
+		}
+		rows = append(rows, tui.Choice{Free: s.free(), Picked: picked, Cells: []string{s.Name, fmt.Sprint(s.VCPUs), fmt.Sprintf("%d GiB", s.MemoryGiB), s.diskFrom(), price}})
+	}
+	if gpu {
+		note := "see the list"
+		if !gpuFree {
+			note = "none free"
+		}
+		rows = append(rows, tui.Choice{Free: gpuFree, Picked: "GPU machine", Cells: []string{"GPU machine", "-", "-", "-", note}})
+	}
+	return rows
+}
+
+func pickSize(c *config) *offer {
+	offers, listed := offersOn(c)
+	if !listed {
+		return nil
+	}
+	sizes, gpu, gpuFree := sizesToPick(gpuSizes(c), offers)
+	rows := sizeRows(sizes, gpu, gpuFree)
+	if !slices.ContainsFunc(rows, func(r tui.Choice) bool { return r.Free }) {
+		os.Exit(failNext(clierr.Failed, prog+" offers", "no machine is free now; try later. next: %s offers", prog))
+	}
+	i := pickRow("Select a size", []string{"SIZE", "vCPU", "MEMORY", "DISK", "PER HOUR"}, rows)
+	if i == len(sizes) {
+		return pickGPU(c)
+	}
+	return &sizes[i]
+}
+
+func pickRow(title string, header []string, rows []tui.Choice) int {
+	i, err := tui.Pick(title, header, rows)
+	if err != nil {
+		os.Exit(fail(1, "%v", err))
+	}
+	if i < 0 {
+		fmt.Fprintln(os.Stderr, "Cancelled; nothing was created.")
+		os.Exit(130)
+	}
+	return i
+}
+
+// pickGPU asks for one of the GPU machines on offer, in a terminal; it
+// stops trajrl when there is none to pick, or when the pick is cancelled.
+func pickGPU(c *config) *offer {
 	all, listed := offersOn(c)
 	if !listed {
-		if !gpuOnly {
-			return nil
-		}
 		all = gpuSizes(c)
 		for i := range all {
 			all[i].Currency = billingPrices(c).Currency
@@ -179,35 +275,22 @@ func pickOffer(c *config, gpuOnly bool) *offer {
 	var rows []offer
 	free := false
 	for _, s := range all {
-		if s.GPUs > 0 || !gpuOnly {
+		if s.GPUs > 0 {
 			rows = append(rows, s)
 			free = free || s.free()
 		}
 	}
-	what, title, list := "machine", "Select a machine", "offers"
-	if gpuOnly {
-		what, title = "GPU machine", "Select a dedicated GPU machine"
-	}
+	list := "offers"
 	if !listed {
 		list = "sizes"
 	}
 	switch {
 	case len(rows) == 0:
-		os.Exit(failNext(clierr.Failed, prog+" "+list, "no %s is offered here now. next: %s %s", what, prog, list))
-	case !free && gpuOnly:
-		os.Exit(failNext(clierr.Failed, prog+" "+list, "no GPU machine is free now: each is rented whole, to one sandbox; try later. next: %s %s", prog, list))
+		os.Exit(failNext(clierr.Failed, prog+" "+list, "no GPU machine is offered here now. next: %s %s", prog, list))
 	case !free:
-		os.Exit(failNext(clierr.Failed, prog+" "+list, "no machine is free now; try later. next: %s %s", prog, list))
+		os.Exit(failNext(clierr.Failed, prog+" "+list, "no GPU machine is free now: each is rented whole, to one sandbox; try later. next: %s %s", prog, list))
 	}
-	i, err := tui.Pick(title, offerHeader, offerRows(rows))
-	if err != nil {
-		os.Exit(fail(1, "%v", err))
-	}
-	if i < 0 {
-		fmt.Fprintln(os.Stderr, "Cancelled; nothing was created.")
-		os.Exit(130)
-	}
-	return &rows[i]
+	return &rows[pickRow("Select a dedicated GPU machine", offerHeader, offerRows(rows))]
 }
 
 var offerHeader = []string{"MACHINE", "vCPU", "MEMORY", "DISK", "GPU", "PER HOUR", "FREE", "REGION", "CPU"}
@@ -351,6 +434,8 @@ func hourCovered(c *config, what string, perHour float64, cur string, yes bool) 
 func diskNote(args []string, s offer) string {
 	asked := newLine(args).EntryValue("disk")
 	switch {
+	case s.Machine == "" && asked == "" && s.MaxDiskGiB > s.DiskGiB:
+		return fmt.Sprintf("at least %d GiB, set by the machine it lands on; it does not grow", s.DiskGiB)
 	case s.DiskGiB > 0 && s.MaxDiskGiB <= s.DiskGiB:
 		return fmt.Sprintf("%d GiB, this machine's own: it is not chosen and does not grow", s.DiskGiB)
 	case asked != "":
@@ -362,7 +447,7 @@ func diskNote(args []string, s offer) string {
 }
 
 func showOffer(c *config, args []string, s offer) {
-	head := fmt.Sprintf("%s · %d vCPU · %d GiB", s.Machine, s.VCPUs, s.MemoryGiB)
+	head := fmt.Sprintf("%s · %d vCPU · %d GiB", cmp.Or(s.Machine, s.Name), s.VCPUs, s.MemoryGiB)
 	for _, x := range []string{strings.Join(strings.Fields(cpuMarks.Replace(s.CPUModel)), " "), s.Region} {
 		if x != "" {
 			head += " · " + x
@@ -382,6 +467,9 @@ func showOffer(c *config, args []string, s offer) {
 	if balance != "" {
 		pageLine("Balance", balance)
 	}
+	if s.Machine == "" {
+		pageLine("Machine", "the platform picks a free one; to choose it: "+prog+" offers, then --offer ID")
+	}
 	pageLine("Data", dataNote(args))
 	fmt.Fprintln(os.Stderr)
 }
@@ -389,7 +477,7 @@ func showOffer(c *config, args []string, s offer) {
 var gpuBilling = []string{
 	"a stopped GPU sandbox pays its running price: the machine stays yours",
 	"a balance of 24 hours of its price is needed to rent it",
-	"kept 24 hours after your balance runs out, then removed with its data",
+	"removed with its data at once when your balance runs out",
 }
 
 // confirmGPU sees that a GPU machine is rented only on purpose: a machine

@@ -70,7 +70,7 @@ func deleteAction(prog, name string) Action {
 	return Action{[]string{prog, "rm", name, "--yes"}, Background}
 }
 
-// newAction is "n": a name; the machine is picked on the terminal.
+// newAction is "n": a name; the size is picked on the terminal.
 func newAction(prog, name string) Action {
 	return Action{[]string{prog, "new", name}, Terminal}
 }
