@@ -189,7 +189,7 @@ func TestPBTANewPassphraseIsKeptBesideTheOldOnes(t *testing.T) {
 				rt.Fatalf("%s, refuse %v: ready: %v", from, refuse, err)
 			}
 			if err == nil && from == Keychain && rapid.Bool().Draw(rt, "another key is made meanwhile") {
-				other := Source{Keychain, dir}
+				other := Source{From: Keychain, Ref: dir}
 				if other, err = Keep(other, []byte("the other key's "+pass)); err != nil {
 					rt.Fatal(err)
 				}

@@ -1,5 +1,6 @@
 // Package passsource is the owner's setting of where the key file's
-// passphrase comes from (#1146). It holds the place, never the passphrase.
+// passphrase comes from (#1146). It holds the place, never the passphrase,
+// but for a security key (fido2.go), which opens what is sealed here.
 package passsource
 
 import (
@@ -26,6 +27,7 @@ const (
 	OnePass  = "op"
 	Keychain = "keychain"
 	Command  = "command"
+	FIDO2    = "fido2"
 )
 
 const service = "trajrl"
@@ -33,6 +35,9 @@ const service = "trajrl"
 type Source struct {
 	From string `json:"from"`
 	Ref  string `json:"ref,omitempty"`
+	// Salt and Sealed are a security key's: Ref is its credential.
+	Salt   string `json:"salt,omitempty"`
+	Sealed string `json:"sealed,omitempty"`
 }
 
 func Path(dir string) string { return filepath.Join(dir, "passphrase.json") }
@@ -48,9 +53,13 @@ func (s Source) Check() error {
 		if strings.HasPrefix(s.Ref, "-") {
 			return fmt.Errorf("%q is not a name in %s", s.Ref, s.From)
 		}
+	case FIDO2:
+		if s.Ref != "" && (s.Salt == "" || s.Sealed == "") {
+			return errors.New("fido2 has no sealed passphrase")
+		}
 	case Keychain, Command:
 	default:
-		return fmt.Errorf("%q is not one of typed, bw, bws, op, keychain, command", s.From)
+		return fmt.Errorf("%q is not one of typed, bw, bws, op, keychain, fido2, command", s.From)
 	}
 	if strings.TrimSpace(s.Ref) == "" || strings.ContainsAny(s.Ref, "\x00\r\n") {
 		return fmt.Errorf("%s needs one line that says which", s.From)
@@ -68,6 +77,8 @@ func (s Source) String() string {
 		return "1Password, " + s.Ref
 	case Keychain:
 		return "the system keychain"
+	case FIDO2:
+		return "a security key"
 	case Command:
 		return "the command " + s.Ref
 	}
@@ -167,7 +178,7 @@ func Ready(from, dir string) (Source, error) {
 			return Source{}, err
 		}
 		host, _ := os.Hostname()
-		return Source{BW, strings.TrimSpace("trajrl owner key " + host + " " + time.Now().Format("2006-01-02 15:04:05"))}, nil
+		return Source{From: BW, Ref: strings.TrimSpace("trajrl owner key " + host + " " + time.Now().Format("2006-01-02 15:04:05"))}, nil
 	case Keychain:
 		err := waitFor(true, func() error {
 			const probe, text = "can trajrl write here", "yes"
@@ -184,7 +195,10 @@ func Ready(from, dir string) (Source, error) {
 		if err != nil {
 			return Source{}, fmt.Errorf("the system keychain cannot be used now (on a Mac over SSH it is locked: run security unlock-keychain first): %w", err)
 		}
-		return Source{Keychain, dir}, nil
+		return Source{From: Keychain, Ref: dir}, nil
+	case FIDO2:
+		_, err := fidoReady()
+		return Source{From: FIDO2}, err
 	}
 	return Source{}, fmt.Errorf("trajrl keeps nothing in %q", from)
 }
@@ -238,6 +252,11 @@ func Keep(s Source, pass []byte) (Source, error) {
 		if err != nil {
 			return s, fmt.Errorf("the system keychain of this machine cannot be used: %w", err)
 		}
+	case FIDO2:
+		var err error
+		if s, err = fidoKeep(s, pass); err != nil {
+			return s, err
+		}
 	default:
 		return s, fmt.Errorf("trajrl keeps nothing in %q", s.From)
 	}
@@ -274,6 +293,11 @@ func (s Source) Read(terminal bool, run func(command string) ([]byte, error)) ([
 			return nil, fmt.Errorf("the system keychain of this machine cannot be used: %w", err)
 		}
 		p = []byte(v)
+	case FIDO2:
+		var err error
+		if p, err = fidoRead(s); err != nil {
+			return nil, err
+		}
 	default:
 		if s.From == BW && terminal {
 			if err := unlockBW(); err != nil {
@@ -312,23 +336,24 @@ func (s Source) Read(terminal bool, run func(command string) ([]byte, error)) ([
 }
 
 // Set makes s the setting of dir once what it gives opens the key. For the
-// keychain, pass is kept there first; typed needs pass too when a place has
+// keychain and a security key, pass is kept there first; typed needs pass too when a place has
 // had it so far, as the owner may never have seen it. A failure leaves the
 // earlier setting, and nothing kept in the keychain is ever changed or
 // deleted.
 func Set(dir string, s Source, pass []byte, read func(Source) ([]byte, error), opens func([]byte) error) (Source, error) {
-	if err := s.Check(); err != nil {
+	keeps := s.From == Keychain || s.From == FIDO2
+	if err := s.Check(); err != nil && s.From != FIDO2 {
 		return s, err
 	}
 	old, _, err := Load(dir)
-	if s.From == Keychain || s.From == Typed && (err != nil || old.From != Typed) {
+	if keeps || s.From == Typed && (err != nil || old.From != Typed) {
 		if err := opens(pass); err != nil {
 			return s, err
 		}
 	}
 	switch s.From {
 	case Typed:
-	case Keychain:
+	case Keychain, FIDO2:
 		if s, err = Keep(s, pass); err != nil {
 			return s, err
 		}
@@ -376,6 +401,12 @@ func Usable(from string) string {
 	case BW, BWS, OnePass:
 		if _, err := exec.LookPath(from); err != nil {
 			return from + " is not installed"
+		}
+	case FIDO2:
+		for _, t := range []string{"fido2-token", "fido2-cred", "fido2-assert"} {
+			if _, err := exec.LookPath(t); err != nil {
+				return "needs libfido2's tools: apt install fido2-tools, or brew install libfido2"
+			}
 		}
 	case Keychain:
 		if !hasKeychain() {

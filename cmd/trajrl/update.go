@@ -3,12 +3,14 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -17,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -25,9 +28,13 @@ import (
 
 const defaultReleaseBase = "https://github.com/hanlinai/trajrl-cli/releases/latest/download"
 
+// releaseMirror has the same files, their names ending in .bin, for networks
+// that do not reach GitHub's download host.
+var releaseMirror = "https://trajrl.com/trajrl/releases"
+
 const windowsInstall = "irm https://trajrl.com/trajrl/install.ps1 | iex"
 
-var releaseDir = regexp.MustCompile(`/v(\d+\.\d+\.\d+)/SHA256SUMS$`)
+var releaseDir = regexp.MustCompile(`/v(\d+\.\d+\.\d+)/SHA256SUMS(?:\.bin)?$`)
 
 var errCannotWrite = errors.New("cannot write")
 
@@ -40,9 +47,27 @@ func releaseBase() string {
 	return defaultReleaseBase
 }
 
+// releaseSources are where the files of ver can be had, the first choice first.
+func releaseSources(ver, dirURL string) []func(string) string {
+	first := func(name string) string { return dirURL + name }
+	if os.Getenv("TRAJRL_BASE_URL") != "" {
+		return []func(string) string{first}
+	}
+	return []func(string) string{first, func(name string) string { return releaseMirror + "/v" + ver + "/" + name + ".bin" }}
+}
+
 func latestRelease(timeout time.Duration) (ver, dirURL string, err error) {
+	ver, dirURL, err = releaseNamedBy(releaseBase()+"/SHA256SUMS", timeout)
+	if err != nil && os.Getenv("TRAJRL_BASE_URL") == "" {
+		if v, _, merr := releaseNamedBy(releaseMirror+"/latest/SHA256SUMS.bin", timeout); merr == nil {
+			return v, strings.Replace(defaultReleaseBase, "latest/download", "download/v"+v, 1) + "/", nil
+		}
+	}
+	return ver, dirURL, err
+}
+
+func releaseNamedBy(u string, timeout time.Duration) (ver, dirURL string, err error) {
 	c := &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	u := releaseBase() + "/SHA256SUMS"
 	resp, err := c.Head(u)
 	if err != nil {
 		return "", "", err
@@ -63,7 +88,7 @@ func latestRelease(timeout time.Duration) (ver, dirURL string, err error) {
 	if m == nil {
 		return "", "", fmt.Errorf("%s names no release version (.../vX.Y.Z/SHA256SUMS)", loc)
 	}
-	return m[1], strings.TrimSuffix(loc, "SHA256SUMS"), nil
+	return m[1], strings.TrimSuffix(strings.TrimSuffix(loc, ".bin"), "SHA256SUMS"), nil
 }
 
 func newerVersion(a, b string) bool {
@@ -99,30 +124,115 @@ func executable() (string, error) {
 	return filepath.EvalSymlinks(exe)
 }
 
-func download(c *http.Client, u string, w io.Writer) error {
-	resp, err := c.Get(u)
-	if err != nil {
+// A download that brings less than slowest bytes in stalled is given up: at
+// that speed the release would not be here within an update's five minutes.
+var (
+	stalled       = 15 * time.Second
+	slowest int64 = 750 << 10
+)
+
+func download(ctx context.Context, u string, w io.Writer) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var came atomic.Int64
+	go func() {
+		tick := time.NewTicker(stalled)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				if n := came.Swap(0); n < slowest {
+					cancel(fmt.Errorf("only %d KB came in %v", n>>10, stalled))
+					return
+				}
+			}
+		}
+	}()
+	err := func() error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return err
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return errors.New(resp.Status)
+		}
+		_, err = io.Copy(w, readerFunc(func(p []byte) (int, error) {
+			n, err := resp.Body.Read(p)
+			came.Add(int64(n))
+			return n, err
+		}))
 		return err
+	}()
+	if err == nil {
+		return nil
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s: %s", u, resp.Status)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		err = errTooLong
+	} else if ctx.Err() != nil {
+		err = context.Cause(ctx)
 	}
-	_, err = io.Copy(w, resp.Body)
-	return err
+	if at, perr := url.Parse(u); perr == nil && ctx.Err() != nil {
+		return fmt.Errorf("%s: %w", at.Host, err)
+	}
+	if ue := (*url.Error)(nil); errors.As(err, &ue) {
+		err = ue.Err
+		if at, perr := url.Parse(ue.URL); perr == nil {
+			return fmt.Errorf("%s: %w", at.Host, err)
+		}
+	}
+	return fmt.Errorf("%s: %w", u, err)
 }
 
+var errTooLong = errors.New("the download took too long")
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
 func updateTo(exe, ver, dirURL string, timeout time.Duration) error {
+	old, _ := filepath.Glob(filepath.Join(filepath.Dir(exe), ".trajrl.new.*"))
+	for _, f := range old {
+		if fi, err := os.Lstat(f); err == nil && fi.Mode().IsRegular() && time.Since(fi.ModTime()) > time.Hour {
+			os.Remove(f)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	var all []error
+	for _, at := range releaseSources(ver, dirURL) {
+		if ctx.Err() != nil {
+			break
+		}
+		err := updateFrom(ctx, at, exe, ver)
+		if err == nil || errors.Is(err, errCannotWrite) {
+			return err
+		}
+		all = append(all, err)
+	}
+	msgs := make([]string, len(all))
+	for i, err := range all {
+		msgs[i] = err.Error()
+	}
+	return errors.New(strings.Join(msgs, "; then "))
+}
+
+func updateFrom(ctx context.Context, at func(string) string, exe, ver string) error {
 	tmp, err := os.CreateTemp(filepath.Dir(exe), ".trajrl.new.*")
 	if err != nil {
 		return fmt.Errorf("%w %s", errCannotWrite, filepath.Dir(exe))
 	}
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
-	c := &http.Client{Timeout: timeout}
 	name := releaseAsset()
 	var sums bytes.Buffer
-	if err := download(c, dirURL+"SHA256SUMS", &sums); err != nil {
+	if err := download(ctx, at("SHA256SUMS"), &sums); err != nil {
 		return err
 	}
 	want := ""
@@ -136,7 +246,7 @@ func updateTo(exe, ver, dirURL string, timeout time.Duration) error {
 		return fmt.Errorf("SHA256SUMS of %s has no valid SHA-256 for %s: nothing was replaced", ver, name)
 	}
 	h := sha256.New()
-	if err := download(c, dirURL+name, io.MultiWriter(tmp, h)); err != nil {
+	if err := download(ctx, at(name), io.MultiWriter(tmp, h)); err != nil {
 		return err
 	}
 	if got := hex.EncodeToString(h.Sum(nil)); got != want {

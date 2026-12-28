@@ -43,6 +43,7 @@ var passphrasePlaces = []struct{ from, name, note, ask string }{
 	{passsource.BWS, "Bitwarden Secrets Manager", "for an agent: a machine account that reads one secret", "ID of the secret: "},
 	{passsource.OnePass, "1Password", "", "Secret reference (op://VAULT/ITEM/password): "},
 	{passsource.Keychain, "System keychain", "typed once more, then kept by this machine", ""},
+	{passsource.FIDO2, "Security key (YubiKey), on trial", "typed once more, then a touch opens it", ""},
 	{passsource.Command, "Another tool", "your own command that prints it", "Command: "},
 }
 
@@ -54,6 +55,7 @@ func newKeyPassphrase(dir string) (pass []byte, keep, done func() error, err err
 		{passsource.Typed, "I type it each time", "you make up at least 20 characters"},
 		{passsource.BW, "Bitwarden", "made for you; bw asks for your master password when the vault is locked"},
 		{passsource.Keychain, "System keychain", "made for you; nothing to type on this machine"},
+		{passsource.FIDO2, "Security key (YubiKey), on trial", "made for you; a touch opens it; lost, only your recovery phrase is left"},
 	}
 	rows := make([]tui.Choice, len(places))
 	free := false
@@ -99,6 +101,10 @@ func newKeyPassphrase(dir string) (pass []byte, keep, done func() error, err err
 			if err := passsource.Save(dir, s); err != nil {
 				return fmt.Errorf("the key file is written and its passphrase is in %s, but the setting was not saved: %w; next: %s key passphrase", where, err, prog)
 			}
+			if s.From == passsource.FIDO2 {
+				fmt.Printf("\nYour security key opens it: %s asks for a touch.\n", prog)
+				return nil
+			}
 			fmt.Printf("\nIts passphrase is in %s: %s takes it from there.\n", where, prog)
 			return nil
 		}, nil
@@ -127,11 +133,11 @@ func pickPassphrasePlace() (s passsource.Source, ok bool, err error) {
 
 // keyPassphraseCmd is "key passphrase [PLACE [WHICH]]": args[0] is "passphrase".
 func keyPassphraseCmd(args []string) int {
-	const usage = "usage: %s key passphrase [bw ITEM | bws SECRET-ID | op REFERENCE | keychain | command 'COMMAND' | typed] [-dir DIR] [--json]"
+	const usage = "usage: %s key passphrase [bw ITEM | bws SECRET-ID | op REFERENCE | keychain | fido2 | command 'COMMAND' | typed] [-dir DIR] [--json]"
 	fs := flag.NewFlagSet(prog+" key passphrase", flag.ContinueOnError)
 	dir := fs.String("dir", keycmd.DefaultDir(), "where the key file is")
-	passFile := fs.String("passphrase-file", "", "(keychain) a file only you can read holding the passphrase to put there")
-	fs.StringVar(&ownerkey.PassphraseCmd, "passphrase-cmd", "", "(keychain) a command that prints the passphrase to put there")
+	passFile := fs.String("passphrase-file", "", "(keychain, fido2) a file only you can read holding the passphrase to put there")
+	fs.StringVar(&ownerkey.PassphraseCmd, "passphrase-cmd", "", "(keychain, fido2) a command that prints the passphrase to put there")
 	asJSON := fs.Bool("json", false, "print the setting as one JSON object")
 	pos, _, err := parseAround(fs, args[1:])
 	if err != nil {
@@ -150,7 +156,7 @@ func keyPassphraseCmd(args []string) int {
 			json.NewEncoder(os.Stdout).Encode(struct {
 				Dir string `json:"dir"`
 				passsource.Source
-			}{abs, s})
+			}{abs, passsource.Source{From: s.From, Ref: s.Ref}})
 		} else {
 			fmt.Printf("Passphrase of %s: %s\n", ownerkey.KeyFileIn(abs), s)
 		}
@@ -187,14 +193,32 @@ func keyPassphraseCmd(args []string) int {
 			return 130
 		}
 	}
-	if s.From == passsource.Keychain && s.Ref != "" {
+	keeps := s.From == passsource.Keychain || s.From == passsource.FIDO2
+	if keeps && s.Ref != "" {
 		return fail(clierr.Usage, usage, prog)
 	}
 	var pass []byte
 	switch old := now.From != passsource.Typed || err != nil; {
-	case s.From == passsource.Keychain:
-		s.Ref = abs
-		pass, err = ownerkey.Passphrase(abs, *passFile, "Passphrase of "+key+": ")
+	case keeps:
+		if s.From == passsource.Keychain {
+			s.Ref = abs
+		}
+		_, given, _ := ownerkey.GivenPassphrase(*passFile)
+		swap := s.From == passsource.FIDO2 && now.From == passsource.FIDO2 && !given
+		if swap && !terminal {
+			return fail(clierr.NeedsOwner, "changing to another security key needs the old one, then the new one: run it on a terminal, or give -passphrase-file")
+		}
+		if s.From == passsource.FIDO2 && !swap {
+			if s, err = passsource.Ready(s.From, abs); err != nil {
+				return fail(clierr.Failed, "%v; the setting is as it was", err)
+			}
+		}
+		if swap {
+			fmt.Fprintln(os.Stderr, "First the security key that opens it now.")
+		}
+		if pass, err = ownerkey.Passphrase(abs, *passFile, "Passphrase of "+key+": "); err == nil && swap {
+			askLine("Now leave only the new security key plugged in, and press Enter: ")
+		}
 	case s.From == passsource.Typed && old:
 		var given bool
 		if pass, given, err = ownerkey.GivenPassphrase(*passFile); !given {
@@ -210,7 +234,7 @@ func keyPassphraseCmd(args []string) int {
 		return failErr(clierr.Failed, err)
 	}
 	defer clear(pass)
-	if err := s.Check(); err != nil {
+	if err := s.Check(); err != nil && s.From != passsource.FIDO2 {
 		return fail(clierr.Usage, "%v", err)
 	}
 	s, err = passsource.Set(abs, s, pass, readSource, func(p []byte) error {
