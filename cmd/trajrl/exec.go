@@ -28,7 +28,8 @@ import (
 
 const execGrace = 30 * time.Second
 
-const (
+// vars, not consts: prog is the name the program was started by (main.go)
+var (
 	execUsage = "usage: " + prog + " exec [-cwd DIR] [-env K=V]... [-timeout S] [-stdin] [--json] [NAME] -- COMMAND [ARG...]"
 	cpUsage   = "usage: " + prog + " cp [-mode OCTAL] [--json] LOCAL [NAME]:/PATH | [NAME]:/PATH LOCAL"
 )
@@ -178,12 +179,23 @@ func inSandbox(ctx context.Context, c *config, name, script string, stdin io.Rea
 	return code, nil
 }
 
+// isProxyLine reports whether a line of ssh's log is the proxy's own. The proxy is a second process and names
+// itself as it was started (proxy.go), which need not be this process's name: either name is the program's.
+func isProxyLine(l string) bool {
+	for _, name := range progNames {
+		if strings.HasPrefix(l, name+" proxy: ") {
+			return true
+		}
+	}
+	return false
+}
+
 func sshSaid(log string, stderr io.Writer) string {
 	b, _ := os.ReadFile(log)
 	var msg, proxy string
 	for _, l := range strings.SplitAfter(string(b), "\n") {
 		switch {
-		case strings.HasPrefix(l, prog+" proxy: "):
+		case isProxyLine(l):
 			io.WriteString(stderr, l)
 			proxy += l
 		case !strings.Contains(l, "disabling multiplexing") && !strings.Contains(l, "session request failed") && !strings.HasPrefix(l, "debug"):

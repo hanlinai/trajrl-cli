@@ -148,7 +148,7 @@ func newFirst(args []string) []string {
 	}
 
 	if ask && named != "" && !gpuSize && !line.Image {
-		if choose("Image:", []string{"TrajRL system image", "Your own container image (REGISTRY/REPO@sha256:...)"}) == 1 {
+		if choose("Image:", []string{brand + " system image", "Your own container image (REGISTRY/REPO@sha256:...)"}) == 1 {
 			for {
 				ref := askLine("Image, by digest (REGISTRY/REPO@sha256:...): ")
 				if strings.Contains(ref, "/") && strings.Contains(ref, "@sha256:") {
@@ -187,7 +187,7 @@ func newFirst(args []string) []string {
 
 // whatPolicyIs says in a few lines what a launch policy is, for one who
 // has never heard of it.
-const whatPolicyIs = `A launch policy lists the measurements a genuine TrajRL sandbox reports: its TD firmware,
+const whatPolicyIs = `A launch policy lists the measurements a genuine %s sandbox reports: its TD firmware,
 its kernel and command line, and its TD attributes (not a debug TD). %s sends a sandbox the
 key to its disk only when an Intel-signed quote from the TDX hardware matches one, so that
 the platform cannot run anything else in its place; with no policy it has nothing to check
@@ -217,15 +217,15 @@ func adoptPolicies(cmd string, asJSON bool) {
 		return
 	}
 	if !asJSON {
-		fmt.Fprintf(os.Stderr, whatPolicyIs+"\n", prog)
+		fmt.Fprintf(os.Stderr, whatPolicyIs+"\n", brand, prog)
 	}
 	what := "create"
 	if cmd != "new" {
 		what = cmd
 	}
-	os.Exit(failNext(clierr.Failed, prog+" policy add FILE", "cannot %s a sandbox yet: this %s carries none of TrajRL's published launch policies, "+
-		"because TrajRL has not published them yet; a later %s will carry them (%s version shows this one). "+
-		"If you have a policy you accept, add it with %s policy add FILE, or give -policy FILE", what, prog, prog, prog, prog))
+	os.Exit(failNext(clierr.Failed, prog+" policy add FILE", "cannot %s a sandbox yet: this %s carries none of %s's published launch policies, "+
+		"because %s has not published them yet; a later %s will carry them (%s version shows this one). "+
+		"If you have a policy you accept, add it with %s policy add FILE, or give -policy FILE", what, prog, brand, brand, prog, prog, prog))
 }
 
 // adoptCarried adds every launch policy this trajrl carries that the policy

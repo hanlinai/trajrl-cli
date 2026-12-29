@@ -108,8 +108,10 @@ func newerVersion(a, b string) bool {
 	return false
 }
 
+// releaseAsset is this platform's file in a release. Its name does not follow prog: a release has one program,
+// trajrl-OS-ARCH, whichever name it is run by.
 func releaseAsset() string {
-	n := prog + "-" + runtime.GOOS + "-" + runtime.GOARCH
+	n := "trajrl-" + runtime.GOOS + "-" + runtime.GOARCH
 	if runtime.GOOS == "windows" {
 		n += ".exe"
 	}

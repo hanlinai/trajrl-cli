@@ -7,6 +7,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -278,9 +279,9 @@ func severalCommands(args []string) bool {
 			next = args[i+1]
 		}
 		switch {
-		case separators[a] && (!free || next == prog):
+		case separators[a] && (!free || slices.Contains(progNames, next)):
 			return true
-		case !free && i > 0 && a == prog && isCommandWord(next):
+		case !free && i > 0 && slices.Contains(progNames, a) && isCommandWord(next):
 			return true
 		}
 	}

@@ -40,8 +40,8 @@ func helpLine(w io.Writer, words, usage, what string) {
 // it forwards, grouped. It asks nothing of the entry point.
 func help(w io.Writer) {
 	fmt.Fprintf(w, "usage: %s COMMAND [ARGS...]\n\n", prog)
-	fmt.Fprintf(w, "%s is the client of your TrajRL sandboxes. Set this machine up once with %s onboard, then\n"+
-		"create one with %s new NAME.\n", prog, prog, prog)
+	fmt.Fprintf(w, "%s is the client of your %s sandboxes. Set this machine up once with %s onboard, then\n"+
+		"create one with %s new NAME.\n", prog, brand, prog, prog)
 	for _, g := range ownGroups {
 		fmt.Fprintf(w, "\n%s\n", g.Title)
 		for _, name := range g.Names {

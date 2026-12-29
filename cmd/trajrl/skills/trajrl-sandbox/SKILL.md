@@ -36,8 +36,14 @@ These hold for every command below, with no exception:
   and each command you run starts in a new shell that has none. `trajrl ls --json` lists the names.
 - Commands that ask for a passphrase (`new`, `start`, `restart`, `unlock`, `verify -owner`) need the human at
   the terminal, or a `-passphrase-file FILE` or `-passphrase-cmd COMMAND` the human named, unless
-  `trajrl key passphrase --json` says `from` is not `typed`: then they ask nothing. Choosing it is the human's:
-  `trajrl key passphrase`.
+  `trajrl key passphrase --json` says `from` is `keychain`, `bws` or `command`: then they ask nothing. With `bw` or
+  `op` the human may have to open the vault first. With `fido2` the human must touch their security key within
+  about 30 seconds, once for each such command: say so before you run it, and run it again if nobody did. Choosing
+  the place is the human's: `trajrl key passphrase`.
+- **A leaked key** (the human says so): `trajrl key replace NAME -to DIR` moves a sandbox to a new key. It stops the
+  sandbox's services, charges for two sandboxes until the old one is removed, and needs the human to make the key
+  in DIR first. Without `-y` it only says what it would do: show that to the human, and add `-y` when they agree.
+  Never remove NAME-old yourself.
 
 ## Set up once
 

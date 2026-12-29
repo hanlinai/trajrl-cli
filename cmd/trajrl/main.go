@@ -32,9 +32,35 @@ import (
 )
 
 // version is trajrl's version, set here in the source (no -X at build).
-const version = "0.7.20"
+const version = "0.7.21"
 
-const prog = "trajrl"
+// prog is the name the program goes by in what it prints: trajrl, or stator when it is run by that name (a link or
+// a copy named stator, which the installers add). Stator is the product's new name; both names are one program, with
+// the same files, settings and environment variables.
+var prog = progName(os.Args[0], os.Getenv("TRAJRL_AS"))
+
+// progNames are the names the program is run by. Where it reads a name back (its proxy's lines, a command line
+// pasted into its arguments), it takes either.
+var progNames = []string{"trajrl", "stator"}
+
+// brand is the product's name in what the program prints: TrajRL, or Stator when it is run as stator.
+var brand = map[string]string{"trajrl": "TrajRL", "stator": "Stator"}[prog]
+
+// progName is the name to go by for a program started as arg0. Where a link cannot carry the name (Windows,
+// whose stator.cmd starts trajrl.exe), the starter says it in TRAJRL_AS.
+func progName(arg0, as string) string {
+	if as == "stator" {
+		return "stator"
+	}
+	name := arg0
+	if i := strings.LastIndexAny(name, `/\`); i >= 0 {
+		name = name[i+1:]
+	}
+	if strings.TrimSuffix(strings.ToLower(name), ".exe") == "stator" {
+		return "stator"
+	}
+	return "trajrl"
+}
 
 func main() {
 	ownerkey.Setting, ownerkey.NewKey, ownerkey.Forget = passphraseSetting, newKeyPassphrase, passsource.Forget
