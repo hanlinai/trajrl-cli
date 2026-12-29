@@ -35,6 +35,7 @@ type offer struct {
 	DiskGiB      int      `json:"disk_gib"`
 	MaxDiskGiB   int      `json:"max_disk_gib"`
 	Confidential *bool    `json:"confidential"`
+	Fits         []string `json:"fits"`
 }
 
 func (s offer) disk() string {
@@ -186,6 +187,7 @@ func sizesToPick(sizes, offers []offer, disk int) (cpu []offer, gpu, gpuFree boo
 			case o.GPUs > 0 || !o.free() || !o.hasDisk(disk) || o.VCPUs < s.VCPUs || o.MemoryGiB < s.MemoryGiB:
 			case o.VCPUs == s.VCPUs && o.MemoryGiB == s.MemoryGiB:
 				own = append(own, o)
+			case o.Fits != nil && !slices.Contains(o.Fits, s.Name):
 			default:
 				bigger = append(bigger, o)
 			}

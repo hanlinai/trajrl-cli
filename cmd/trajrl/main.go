@@ -32,7 +32,7 @@ import (
 )
 
 // version is trajrl's version, set here in the source (no -X at build).
-const version = "0.7.22"
+const version = "0.7.23"
 
 // prog is the name the program goes by in what it prints: trajrl, or stator when it is run by that name (a link or
 // a copy named stator, which the installers add). Stator is the product's new name; both names are one program, with
@@ -124,6 +124,10 @@ func run(args []string) int {
 	}
 	if len(args) == 0 {
 		return noArgs()
+	}
+	if words, ok := helpFor(args); ok {
+		ownerkey.Tool = prog
+		return commandHelp(words)
 	}
 	if have, _ := policies(); len(have) > 0 && !slices.Contains([]string{"proxy", "policy", "version", "help", "update", "-h", "-help", "--help", "-version", "--version"}, args[0]) {
 		if err := adoptCarried(); err != nil {

@@ -235,7 +235,15 @@ func renderUsage(s string) string {
   -passphrase-cmd COMMAND                              a command that prints the passphrase, such as your
                                                        password manager's ($`+ownerkey.PassphraseCmdEnv+`: the same)
 `)
+	pairs = append(pairs, "the launch policies you accept (required)", "the launch policies you accept (default: those of "+ownerkey.Tool+" policy list)")
 	return strings.NewReplacer(append(pairs, old+" ", ownerkey.Tool+" ")...).Replace(s)
+}
+
+const bootFlagsTitle = "flags of start, unlock and new:\n"
+
+func BootFlags() string {
+	_, flags, _ := strings.Cut(renderUsage(usage+rehearsalUsage), bootFlagsTitle)
+	return bootFlagsTitle + flags
 }
 
 type paths []string

@@ -96,6 +96,8 @@ def error_for(argv: Sequence[str], status: int, stdout: bytes, stderr: bytes) ->
         cls = UsageError
     elif status == EXIT_NEEDS_OWNER:
         cls = NeedsOwner
+    elif "is stopped: run trajrl start" in message:
+        cls = SandboxNotRunning
     elif status == EXIT_TRANSPORT:
         cls = TransportError
     else:

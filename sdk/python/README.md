@@ -107,6 +107,45 @@ anyway) and `.argv`.
 
 `exec` does not raise when the command exits non-zero: the exit code is in the result.
 
+## Coming from E2B
+
+`trajrl.e2b` has E2B's everyday calls, on your TrajRL sandboxes. Change the import:
+
+```python
+from trajrl.e2b import Sandbox          # was: from e2b import Sandbox
+
+with Sandbox.create() as sandbox:       # made, verified, unlocked; removed when the block ends
+    sandbox.files.write("/root/hello.py", "print('hello')")
+    print(sandbox.commands.run("python3 /root/hello.py").stdout)
+```
+
+It has `Sandbox.create`, `Sandbox.connect`, `kill`, `is_running`; `commands.run` with `envs`, `cwd`,
+`timeout`, `on_stdout` and `on_stderr`; `files.read`, `write`, `write_files`, `list`, `exists`,
+`get_info`, `make_dir`, `rename` and `remove`; and exceptions of the same names
+(`CommandExitException`, `TimeoutException`, `FileNotFoundException`, ...), all `SandboxException`.
+
+What differs:
+
+- **A sandbox is kept, and charged for, until you remove it.** There is no time after which it
+  goes, so `timeout=` of `create` is refused. Use `with`, or call `kill()`. If your program is
+  killed before that, the sandbox stays: `trajrl ls` shows it. One that `create` made and nothing
+  removed is named on stderr when the program ends.
+- **`with Sandbox.connect(name)` keeps the sandbox** when the block ends. Only one that `create` made
+  is removed.
+- `sandbox_id` is the sandbox's name. `create` also takes `name=`, `size=` and `disk=`.
+- Commands and files are root's, and relative paths start at `/root`.
+- A command runs for at most 300 seconds. Start a longer one with
+  `nohup CMD >/tmp/out 2>&1 </dev/null &`.
+- `envs=` of `create` hold for commands run through that object, not for other programs that connect. Like `env=` of `exec`, they are in the command line of
+  the local `trajrl`, where other users of your machine can see them while it runs.
+
+Not there: `run_code`, `pause`, `get_host`, background commands, templates and `AsyncSandbox`. An
+argument or method that is not supported raises `NotSupportedException`, which says what to do
+instead.
+
+Two agents whose shell is a sandbox: [`examples/langchain_agent.py`](examples/langchain_agent.py) and
+[`examples/openai_agents.py`](examples/openai_agents.py).
+
 ## What it does not do
 
 It never handles a key. It reads no key file, asks for no passphrase and keeps no pinned host

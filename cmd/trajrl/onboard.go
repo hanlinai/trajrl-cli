@@ -193,7 +193,9 @@ func onboardSSHKey(c *config) (tui.Step, string) {
 		s.Next = "ssh-add " + locked[0]
 		return s, "SSH key: " + filepath.Base(locked[0]) + " has a passphrase; load it into your SSH agent"
 	}
-	s.Next = "ssh-keygen -t ed25519"
+	if ch.Status == "warn" {
+		s.Next = "ssh-keygen -t ed25519"
+	}
 	return s, "SSH key: none on this machine"
 }
 

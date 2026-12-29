@@ -65,7 +65,7 @@ true. Two steps are the human's: approving the sign-in, and making the disk key.
    `next`, unless they want `ssh root@NAME.DOMAIN`.
 5. **Credit.** `trajrl billing --json` is the balance. For more, `trajrl billing topup AMOUNT --json` answers a payment
    page's `url`: give it to the human, who pays there. When the balance runs out, every sandbox is removed with its
-   disk at once, and a stopped one still pays for its disk: tell the human before it comes to that.
+   disk at once: tell the human before it comes to that. `burn_per_hour` and `hours_left` there say when.
 
 ## Sandboxes
 

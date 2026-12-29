@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,6 +35,14 @@ func TestPBTOneRowForEachSizeHoweverManyMachines(t *testing.T) {
 			}
 			if rapid.IntRange(0, 5).Draw(t, "old") == 0 {
 				o.Free = nil
+			}
+			if rapid.Bool().Draw(t, "says what fits") {
+				o.Fits = []string{}
+				for _, z := range shapes {
+					if (z[0] < o.VCPUs || z[1] < o.MemoryGiB) && rapid.Bool().Draw(t, "fits") {
+						o.Fits = append(o.Fits, proto.ShapeName(z[0], z[1]))
+					}
+				}
 			}
 			offers = append(offers, o)
 		}
@@ -70,6 +79,9 @@ func TestPBTOneRowForEachSizeHoweverManyMachines(t *testing.T) {
 						continue
 					}
 					if o.GPUs > 0 || !o.free() || o.VCPUs < s[0] || o.MemoryGiB < s[1] || same != pass || !pass && exact {
+						continue
+					}
+					if !same && o.Fits != nil && !slices.Contains(o.Fits, proto.ShapeName(s[0], s[1])) {
 						continue
 					}
 					holds, exact = true, exact || same

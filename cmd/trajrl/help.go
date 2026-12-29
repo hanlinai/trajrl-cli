@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/hanlinai/trajrl-cli/internal/cli/keycmd"
 )
 
 // ownGroups are trajrl's own commands (Commands) as trajrl help groups
@@ -84,7 +86,7 @@ func helpCmd(args []string) int {
 		helpLine(os.Stdout, c.Name, c.Usage, c.Help)
 		if slices.Contains(withPlatformText, c.Name) {
 			if text, err := platformHelp(); err == nil {
-				sec := helpSection(text, words)
+				sec, words := longestSection(text, words)
 				if c.Name == "new" {
 					sec = withoutEntryScript(sec)
 				}
@@ -106,7 +108,7 @@ func helpCmd(args []string) int {
 	}
 	text, err := platformHelp()
 	if err == nil {
-		if sec := helpSection(text, words); sec != "" {
+		if sec, words := longestSection(text, words); sec != "" {
 			fmt.Printf("%s %s is the platform's command; %s sends it as it is. From its reference:\n\n%s",
 				prog, strings.Join(words, " "), prog, sec)
 			return 0
@@ -122,6 +124,55 @@ func helpCmd(args []string) int {
 		fmt.Fprintf(os.Stderr, "%s: the platform's full text not read: %v\n", prog, err)
 	}
 	return 0
+}
+
+var flagsBeforeHelp = []string{"onboard", "setup", "auth", "doctor", "status", "verify", "exec", "cp", "rename", "keys", "recovery-key", "sbxkey", "sbxverify", "sbxapi", "entry"}
+
+func helpFor(args []string) (words []string, ok bool) {
+	if len(args) < 2 || slices.Contains(flagsBeforeHelp, args[0]) ||
+		slices.Contains([]string{"key passphrase", "key replace", "backup export"}, args[0]+" "+args[1]) {
+		return nil, false
+	}
+	words = args[:1]
+	for i := 1; i < len(args) && args[i] != "--"; i++ {
+		a := args[i]
+		if slices.Contains([]string{"-h", "-help", "--help"}, a) {
+			return words, true
+		}
+		if args[0] == "ssh" || args[0] == "proxy" {
+			break
+		}
+		if !strings.HasPrefix(a, "-") {
+			if len(words) == i {
+				words = args[:i+1]
+			}
+			continue
+		}
+		if slices.Contains(valueFlags, strings.TrimLeft(a, "-")) {
+			i++
+		}
+	}
+	return nil, false
+}
+
+func commandHelp(words []string) int {
+	if words[0] == "help" {
+		words = words[1:]
+	}
+	status := helpCmd(slices.Concat([]string{"help"}, words))
+	if len(words) > 0 && slices.Contains([]string{"new", "start", "restart", "unlock"}, words[0]) {
+		fmt.Print("\n" + keycmd.BootFlags())
+	}
+	return status
+}
+
+func longestSection(text string, words []string) (string, []string) {
+	for n := len(words); n > 0; n-- {
+		if sec := helpSection(text, words[:n]); sec != "" {
+			return sec, words[:n]
+		}
+	}
+	return "", words
 }
 
 // platformHelp is the entry point's help.
