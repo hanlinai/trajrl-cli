@@ -105,13 +105,20 @@ func random(n int) []byte {
 	return b
 }
 
-func fidoMake() (cred string, err error) {
+func asks(mode string, pin bool) []string {
+	if pin {
+		return []string{mode, "-h", "-v"}
+	}
+	return []string{mode, "-h"}
+}
+
+func fidoMake(pin bool) (cred string, err error) {
 	dev, err := fidoReady()
 	if err != nil {
 		return "", err
 	}
 	touch("to set it up")
-	out, err := fido([]string{b64.EncodeToString(random(32)), fidoRP, "trajrl owner key", b64.EncodeToString(random(16))}, "fido2-cred", "-M", "-h", dev, "es256")
+	out, err := fido([]string{b64.EncodeToString(random(32)), fidoRP, "trajrl owner key", b64.EncodeToString(random(16))}, "fido2-cred", append(asks("-M", pin), dev, "es256")...)
 	if err != nil {
 		return "", err
 	}
@@ -121,29 +128,37 @@ func fidoMake() (cred string, err error) {
 	return out[4], nil
 }
 
-func fidoSecret(cred string, salt []byte, why string) ([]byte, error) {
+// fidoSecret asks the security keys that are plugged in, for the first of creds that one of them has; at is its place.
+func fidoSecret(creds []Spare, why string) (at int, secret []byte, err error) {
 	devs, err := fidoDevices()
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	touch(why)
 	err = errNotThisKey
-	for _, dev := range devs {
-		out, bad := fido([]string{b64.EncodeToString(random(32)), fidoRP, cred, b64.EncodeToString(salt)}, "fido2-assert", "-G", "-h", dev)
-		if errors.Is(bad, errNotThisKey) {
-			continue
-		}
+	for i, c := range creds {
+		salt, bad := b64.DecodeString(c.Salt)
 		if bad != nil {
 			err = bad
 			continue
 		}
-		secret, bad := b64.DecodeString(out[len(out)-1])
-		if len(out) < 5 || bad != nil || len(secret) != 32 {
-			return nil, errors.New("fido2-assert did not answer with a secret")
+		for _, dev := range devs {
+			out, bad := fido([]string{b64.EncodeToString(random(32)), fidoRP, c.Ref, b64.EncodeToString(salt)}, "fido2-assert", append(asks("-G", c.PIN), dev)...)
+			if errors.Is(bad, errNotThisKey) {
+				continue
+			}
+			if bad != nil {
+				err = bad
+				continue
+			}
+			secret, bad := b64.DecodeString(out[len(out)-1])
+			if len(out) < 5 || bad != nil || len(secret) != 32 {
+				return 0, nil, errors.New("fido2-assert did not answer with a secret")
+			}
+			return i, secret, nil
 		}
-		return secret, nil
 	}
-	return nil, err
+	return 0, nil, err
 }
 
 func sealer(secret, salt []byte) (cipher.AEAD, error) {
@@ -183,32 +198,97 @@ func unseal(secret, salt []byte, sealed string) ([]byte, error) {
 	return a.Open(nil, b[:a.NonceSize()], b[a.NonceSize():], nil)
 }
 
-func fidoKeep(s Source, pass []byte) (Source, error) {
-	cred, err := fidoMake()
+func (s Source) creds() []Spare {
+	c := []Spare{{Ref: s.Ref, Salt: s.Salt, Sealed: s.Sealed, PIN: s.PIN}}
+	if s.Spare.Ref != "" {
+		c = append(c, s.Spare)
+	}
+	return c
+}
+
+func fidoSeal(pin bool, pass []byte) (Spare, error) {
+	cred, err := fidoMake(pin)
 	if err != nil {
-		return s, err
+		return Spare{}, err
 	}
 	salt := random(32)
-	secret, err := fidoSecret(cred, salt, "again, to seal the passphrase")
+	k := Spare{Ref: cred, Salt: b64.EncodeToString(salt), PIN: pin}
+	_, secret, err := fidoSecret([]Spare{k}, "again, to seal the passphrase")
+	if err != nil {
+		return Spare{}, err
+	}
+	defer clear(secret)
+	k.Sealed, err = seal(secret, salt, pass)
+	return k, err
+}
+
+func fidoKeep(s Source, pass []byte) (Source, error) {
+	k, err := fidoSeal(s.PIN, pass)
 	if err != nil {
 		return s, err
 	}
-	defer clear(secret)
-	sealed, err := seal(secret, salt, pass)
-	return Source{From: FIDO2, Ref: cred, Salt: b64.EncodeToString(salt), Sealed: sealed}, err
+	return Source{From: FIDO2, Ref: k.Ref, Salt: k.Salt, Sealed: k.Sealed, PIN: k.PIN}, nil
+}
+
+// fidoNot refuses with said when the one security key that is plugged in is the one of c.
+func fidoNot(c Spare, said string) error {
+	if _, err := fidoReady(); err != nil {
+		return err
+	}
+	_, secret, err := fidoSecret([]Spare{c}, "if it blinks now: that means it is one already set up")
+	clear(secret)
+	if err == nil {
+		return errors.New(said)
+	}
+	if errors.Is(err, errNotThisKey) {
+		return nil
+	}
+	return err
+}
+
+// SetSpare makes the one security key that is plugged in the spare of the setting in dir. pass opens the key file.
+func SetSpare(dir string, pin bool, pass []byte, opens func([]byte) error) (Source, error) {
+	s, _, err := Load(dir)
+	if err != nil {
+		return s, err
+	}
+	if s.From != FIDO2 {
+		return s, errors.New("a spare is for a security key: set up the first one")
+	}
+	if err := opens(pass); err != nil {
+		return s, err
+	}
+	if err := fidoNot(s.creds()[0], "this is the security key that is already set up, not another one"); err != nil {
+		return s, err
+	}
+	k, err := fidoSeal(pin, pass)
+	if err != nil {
+		return s, err
+	}
+	got, err := fidoRead(Source{From: FIDO2, Ref: k.Ref, Salt: k.Salt, Sealed: k.Sealed, PIN: k.PIN})
+	defer clear(got)
+	if err != nil {
+		return s, err
+	}
+	if !bytes.Equal(got, pass) {
+		return s, errors.New("the spare security key gave back another passphrase than it was given")
+	}
+	s.Spare = k
+	return s, Save(dir, s)
 }
 
 func fidoRead(s Source) ([]byte, error) {
-	salt, err := b64.DecodeString(s.Salt)
-	if err != nil {
-		return nil, err
-	}
-	secret, err := fidoSecret(s.Ref, salt, "to open your owner key")
+	creds := s.creds()
+	at, secret, err := fidoSecret(creds, "to open your owner key")
 	if err != nil {
 		return nil, err
 	}
 	defer clear(secret)
-	p, err := unseal(secret, salt, s.Sealed)
+	salt, err := b64.DecodeString(creds[at].Salt)
+	if err != nil {
+		return nil, err
+	}
+	p, err := unseal(secret, salt, creds[at].Sealed)
 	if err != nil {
 		return nil, errors.New("the security key does not open the passphrase kept here")
 	}

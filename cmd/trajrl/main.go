@@ -32,7 +32,7 @@ import (
 )
 
 // version is trajrl's version, set here in the source (no -X at build).
-const version = "0.7.24"
+const version = "0.7.25"
 
 // prog is the name the program goes by in what it prints: trajrl, or stator when it is run by that name (a link or
 // a copy named stator, which the installers add). Stator is the product's new name; both names are one program, with
@@ -80,6 +80,7 @@ var handlers = map[string]func(args []string) int{
 	"restart":      bootCmd,
 	"unlock":       bootCmd,
 	"restore":      restoreCmd,
+	"keep":         keepCmd,
 	"known-hosts":  knownHostsCmd,
 	"rename":       renameCmd,
 	"verify":       verifyCmd,
@@ -268,7 +269,7 @@ func keyCmd(args []string) int {
 		return keyReplaceCmd(args[1:])
 	}
 	if len(args) < 2 || !(args[1] == "init" || args[1] == "restore" || args[1] == "backup-check") {
-		return fail(2, "usage: %s key init|restore|backup-check [-dir DIR] [-passphrase-file FILE] [-from FILE] | key passphrase [bw|bws|op|keychain|fido2|command|typed [WHICH]] | key replace NAME -to DIR [-y]", prog)
+		return fail(2, "usage: %s key init|restore|backup-check [-dir DIR] [-passphrase-file FILE] [-from FILE] | key passphrase [bw|bws|op|keychain|fido2 [-spare] [-with-pin]|command|typed [WHICH]] | key replace NAME -to DIR [-y]", prog)
 	}
 	keycmd.MainWith(args[1:], keyOptions(loadConfigOrEmpty(), false))
 	return 0

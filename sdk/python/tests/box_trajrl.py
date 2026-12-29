@@ -87,13 +87,14 @@ def main():
         dash = args.index("--")
         flags, argv = args[1:dash], args[dash + 1:]
         env, cwd, limit = dict(os.environ), "/", 60
+        env.pop("TRAJRL_EXEC_ENV", None)
         while flags:
             f = flags.pop(0)
             if f == "-cwd":
                 cwd = flags.pop(0)
             elif f == "-e":
-                k, _, v = flags.pop(0).partition("=")
-                env[k] = v
+                k, eq, v = flags.pop(0).partition("=")
+                env[k] = v if eq else json.loads(os.environ["TRAJRL_EXEC_ENV"])[k]
             elif f == "-timeout":
                 limit = int(flags.pop(0))
         late = False

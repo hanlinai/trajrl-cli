@@ -105,7 +105,7 @@ renting one needs a balance of 24 hours of its price.
 ## Inside a sandbox
 
 - `trajrl ssh NAME -- COMMAND` logs in with the host key verified on this machine.
-- `trajrl exec [-cwd DIR] [-env K=V]... [-stdin] [-timeout SECONDS] NAME -- COMMAND [ARG...]` runs
+- `trajrl exec [-cwd DIR] [-env K[=V]]... [-stdin] [-timeout SECONDS] NAME -- COMMAND [ARG...]` runs
   one command, without a shell, over the same ssh path; its exit status is the command's (137 when
   killed at the time limit, default 60, at most 300). Stdin is empty unless `-stdin`. Flags go
   before NAME.

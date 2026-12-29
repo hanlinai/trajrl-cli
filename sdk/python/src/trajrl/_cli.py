@@ -202,9 +202,14 @@ class Cli:
             ) from None
 
     def stream(
-        self, args: Sequence[str], *, stdin: Optional[bytes] = None, timeout: Optional[float] = None
+        self,
+        args: Sequence[str],
+        *,
+        stdin: Optional[bytes] = None,
+        timeout: Optional[float] = None,
+        env: Optional[Dict[str, str]] = None,
     ) -> "Stream":
-        return Stream([self.path, *args], self.env(), stdin, timeout)
+        return Stream([self.path, *args], {**self.env(), **(env or {})}, stdin, timeout)
 
 
 class Stream:

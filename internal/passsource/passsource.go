@@ -38,6 +38,16 @@ type Source struct {
 	// Salt and Sealed are a security key's: Ref is its credential.
 	Salt   string `json:"salt,omitempty"`
 	Sealed string `json:"sealed,omitempty"`
+	// PIN: the security key asks for its PIN too. Spare is a second security key that opens the same passphrase.
+	PIN   bool  `json:"pin,omitempty"`
+	Spare Spare `json:"spare,omitzero"`
+}
+
+type Spare struct {
+	Ref    string `json:"ref"`
+	Salt   string `json:"salt"`
+	Sealed string `json:"sealed"`
+	PIN    bool   `json:"pin,omitempty"`
 }
 
 func Path(dir string) string { return filepath.Join(dir, "passphrase.json") }
@@ -56,6 +66,9 @@ func (s Source) Check() error {
 	case FIDO2:
 		if s.Ref != "" && (s.Salt == "" || s.Sealed == "") {
 			return errors.New("fido2 has no sealed passphrase")
+		}
+		if s.Spare != (Spare{}) && (s.Spare.Ref == "" || s.Spare.Salt == "" || s.Spare.Sealed == "" || strings.ContainsAny(s.Spare.Ref, "\x00\r\n")) {
+			return errors.New("the spare security key has no sealed passphrase")
 		}
 	case Keychain, Command:
 	default:
@@ -78,7 +91,17 @@ func (s Source) String() string {
 	case Keychain:
 		return "the system keychain"
 	case FIDO2:
-		return "a security key"
+		n := "a security key"
+		if s.PIN {
+			n += " and its PIN"
+		}
+		if s.Spare.Ref != "" {
+			n += ", or the spare one"
+			if s.Spare.PIN {
+				n += " and its PIN"
+			}
+		}
+		return n
 	case Command:
 		return "the command " + s.Ref
 	}
@@ -354,8 +377,16 @@ func Set(dir string, s Source, pass []byte, read func(Source) ([]byte, error), o
 	switch s.From {
 	case Typed:
 	case Keychain, FIDO2:
+		if s.From == FIDO2 && old.From == FIDO2 && old.Spare.Ref != "" {
+			if err := fidoNot(old.Spare, "this is the spare, which stays: plug in another security key"); err != nil {
+				return s, err
+			}
+		}
 		if s, err = Keep(s, pass); err != nil {
 			return s, err
+		}
+		if s.From == FIDO2 && old.From == FIDO2 {
+			s.Spare = old.Spare
 		}
 	default:
 		p, err := read(s)

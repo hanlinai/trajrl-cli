@@ -93,11 +93,11 @@ def test_missing_passphrase_needs_owner(fake, web):
 
 def test_exec_argv_no_shell(fake, web):
     cmd = ["sh", "-c", "echo $HOME; ls * | wc -l", "--json", "-timeout"]
-    fake.on("exec", "web", "--json", "-cwd", "/srv", "-e", "A=1", "-e", "B=x y=z", "-timeout", "30", "--", *cmd,
+    fake.on("exec", "web", "--json", "-cwd", "/srv", "-e", "A", "-e", "c.d=x y=z", "-timeout", "30", "--", *cmd,
             lines=[{"exit_code": 0}])
-    web.exec(cmd, cwd="/srv", env={"A": "1", "B": "x y=z"}, timeout=30)
+    web.exec(cmd, cwd="/srv", env={"A": "1", "c.d": "x y=z"}, timeout=30)
     call = fake.calls()[-1]
-    assert call["argv"] == ["exec", "web", "--json", "-cwd", "/srv", "-e", "A=1", "-e", "B=x y=z",
+    assert call["argv"] == ["exec", "web", "--json", "-cwd", "/srv", "-e", "A", "-e", "c.d=x y=z",
                             "-timeout", "30", "--", *cmd]
     assert call["stdin_devnull"]
 

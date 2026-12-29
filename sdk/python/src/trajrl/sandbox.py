@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 import math
 import os
+import re
 from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 
@@ -15,6 +17,8 @@ from .errors import CommandFailed, NotVerified, TrajrlError
 # exec's flags, as trajrl exec --json takes them.
 _EXEC_CWD = "-cwd"
 _EXEC_ENV = "-e"
+_EXEC_VALUES = "TRAJRL_EXEC_ENV"
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _EXEC_TIMEOUT = "-timeout"
 _EXEC_STDIN = "-stdin"
 
@@ -187,7 +191,7 @@ class Sandbox:
         env: Optional[Mapping[str, str]],
         stdin: Optional[Union[bytes, str]],
         timeout: Optional[int],
-    ) -> Tuple[List[str], Optional[bytes]]:
+    ) -> Tuple[List[str], Optional[bytes], Dict[str, str]]:
         if isinstance(argv, (str, bytes)):
             raise TypeError("argv is a list of words, run without a shell: ['sh', '-c', '...'] for a shell")
         words = [str(w) for w in argv]
@@ -196,10 +200,15 @@ class Sandbox:
         args = ["exec", self.name, "--json"]
         if cwd is not None:
             args += [_EXEC_CWD, cwd]
+        named: Dict[str, str] = {}
         for k, v in (env or {}).items():
             if not k or "=" in k:
                 raise ValueError(f"not an environment variable's name: {k!r}")
-            args += [_EXEC_ENV, f"{k}={v}"]
+            if _NAME.fullmatch(k):
+                named[k] = str(v)
+                args += [_EXEC_ENV, k]
+            else:
+                args += [_EXEC_ENV, f"{k}={v}"]
         if timeout is not None:
             args += [_EXEC_TIMEOUT, str(max(1, math.ceil(timeout)))]
         data: Optional[bytes] = None
@@ -208,7 +217,7 @@ class Sandbox:
             args.append(_EXEC_STDIN)
         args.append("--")
         args += words
-        return args, data
+        return args, data, {_EXEC_VALUES: json.dumps(named)} if named else {}
 
     def exec_stream(
         self,
@@ -224,10 +233,10 @@ class Sandbox:
         ExecEvent("exit", code). timeout is the command's limit in seconds
         (trajrl's default 60, at most 300); stdin is sent whole before it
         starts. A non-zero exit code is an event, not an exception."""
-        args, data = self._exec_args(argv, cwd, env, stdin, timeout)
+        args, data, values = self._exec_args(argv, cwd, env, stdin, timeout)
         limit = self._cli.deadline(None if timeout is None else timeout + _GRACE)
         code: Optional[int] = None
-        with self._cli.stream(args, stdin=data, timeout=limit) as s:
+        with self._cli.stream(args, stdin=data, timeout=limit, env=values) as s:
             for line in s:
                 if "stdout" in line:
                     yield ExecEvent("stdout", _bytes("stdout", line["stdout"]))

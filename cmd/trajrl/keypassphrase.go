@@ -55,7 +55,7 @@ func newKeyPassphrase(dir string) (pass []byte, keep, done func() error, err err
 		{passsource.Typed, "I type it each time", "you make up at least 20 characters"},
 		{passsource.BW, "Bitwarden", "made for you; bw asks for your master password when the vault is locked"},
 		{passsource.Keychain, "System keychain", "made for you; nothing to type on this machine"},
-		{passsource.FIDO2, "Security key (YubiKey), on trial", "made for you; a touch opens it; lost, only your recovery phrase is left"},
+		{passsource.FIDO2, "Security key (YubiKey), on trial", "made for you; a touch opens it; add a spare: " + prog + " key passphrase fido2 -spare"},
 	}
 	rows := make([]tui.Choice, len(places))
 	free := false
@@ -133,11 +133,13 @@ func pickPassphrasePlace() (s passsource.Source, ok bool, err error) {
 
 // keyPassphraseCmd is "key passphrase [PLACE [WHICH]]": args[0] is "passphrase".
 func keyPassphraseCmd(args []string) int {
-	const usage = "usage: %s key passphrase [bw ITEM | bws SECRET-ID | op REFERENCE | keychain | fido2 | command 'COMMAND' | typed] [-dir DIR] [--json]"
+	const usage = "usage: %s key passphrase [bw ITEM | bws SECRET-ID | op REFERENCE | keychain | fido2 [-spare] [-with-pin] | command 'COMMAND' | typed] [-dir DIR] [--json]"
 	fs := flag.NewFlagSet(prog+" key passphrase", flag.ContinueOnError)
 	dir := fs.String("dir", keycmd.DefaultDir(), "where the key file is")
 	passFile := fs.String("passphrase-file", "", "(keychain, fido2) a file only you can read holding the passphrase to put there")
 	fs.StringVar(&ownerkey.PassphraseCmd, "passphrase-cmd", "", "(keychain, fido2) a command that prints the passphrase to put there")
+	spare := fs.Bool("spare", false, "(fido2) set up a second security key: either one opens the owner key")
+	pin := fs.Bool("with-pin", false, "(fido2) ask for the security key's PIN too, not only a touch")
 	asJSON := fs.Bool("json", false, "print the setting as one JSON object")
 	pos, _, err := parseAround(fs, args[1:])
 	if err != nil {
@@ -176,6 +178,9 @@ func keyPassphraseCmd(args []string) int {
 		}
 		return show(now)
 	}
+	if (*spare || *pin) && s.From != passsource.FIDO2 {
+		return fail(clierr.Usage, "-spare and -with-pin go with fido2")
+	}
 	key := ownerkey.KeyFileIn(abs)
 	if err := ownerkey.KeyFileShape(key); err != nil {
 		return failNext(clierr.Failed, prog+" key init", "there is no key file to choose for: %v", err)
@@ -192,6 +197,23 @@ func keyPassphraseCmd(args []string) int {
 			fmt.Fprintln(os.Stderr, "Cancelled; nothing was changed.")
 			return 130
 		}
+	}
+	opens := func(p []byte) error {
+		m, err := ownerkey.LoadKeyFile(key, p)
+		if err != nil {
+			if errors.Is(err, ownerkey.ErrKeyFileAuth) {
+				return fmt.Errorf("that passphrase does not open %s", key)
+			}
+			return err
+		}
+		m.Wipe()
+		return nil
+	}
+	if *spare {
+		if s.Ref != "" {
+			return fail(clierr.Usage, usage, prog)
+		}
+		return spareKey(abs, key, now, err, *pin, *passFile, terminal, opens, show)
 	}
 	keeps := s.From == passsource.Keychain || s.From == passsource.FIDO2
 	if keeps && s.Ref != "" {
@@ -237,17 +259,37 @@ func keyPassphraseCmd(args []string) int {
 	if err := s.Check(); err != nil && s.From != passsource.FIDO2 {
 		return fail(clierr.Usage, "%v", err)
 	}
-	s, err = passsource.Set(abs, s, pass, readSource, func(p []byte) error {
-		m, err := ownerkey.LoadKeyFile(key, p)
-		if err != nil {
-			if errors.Is(err, ownerkey.ErrKeyFileAuth) {
-				return fmt.Errorf("that passphrase does not open %s", key)
-			}
-			return err
-		}
-		m.Wipe()
-		return nil
-	})
+	s.PIN = *pin
+	s, err = passsource.Set(abs, s, pass, readSource, opens)
+	if err != nil {
+		return fail(clierr.Failed, "%v; the setting is as it was", err)
+	}
+	return show(s)
+}
+
+func spareKey(dir, key string, now passsource.Source, bad error, pin bool, passFile string, terminal bool, opens func([]byte) error, show func(passsource.Source) int) int {
+	if bad != nil {
+		return fail(clierr.Failed, "%v", bad)
+	}
+	if now.From != passsource.FIDO2 {
+		return failNext(clierr.Usage, prog+" key passphrase fido2", "a spare is for a security key: set up the first one")
+	}
+	_, given, _ := ownerkey.GivenPassphrase(passFile)
+	if !given && !terminal {
+		return fail(clierr.NeedsOwner, "a spare needs the security key of now, then the spare: run it on a terminal, or give -passphrase-file")
+	}
+	if !given {
+		fmt.Fprintln(os.Stderr, "First the security key that opens it now.")
+	}
+	pass, err := ownerkey.Passphrase(dir, passFile, "Passphrase of "+key+": ")
+	if err != nil {
+		return failErr(clierr.Failed, err)
+	}
+	defer clear(pass)
+	if !given {
+		askLine("Now leave only the spare security key plugged in, and press Enter: ")
+	}
+	s, err := passsource.SetSpare(dir, pin, pass, opens)
 	if err != nil {
 		return fail(clierr.Failed, "%v; the setting is as it was", err)
 	}

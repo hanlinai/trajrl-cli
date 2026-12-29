@@ -90,7 +90,7 @@ func recordDir() string {
 var subcommands = map[string]int{"new": -1, "proxy": -1, "key": -1, "recovery-key": -1, "policy": -1, "skills": -1, "auth": -1,
 	"keys": 1, "share": 1, "backup": 1, "snapshot": 1, "entry": 1}
 
-var dirCommands = []string{"key", "new", "start", "restart", "unlock", "restore", "rename", "known-hosts", "keys", "recovery-key"}
+var dirCommands = []string{"key", "new", "start", "restart", "unlock", "keep", "restore", "rename", "known-hosts", "keys", "recovery-key"}
 
 func givenDir(args []string) string {
 	for i, a := range args {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -30,8 +32,17 @@ const execGrace = 30 * time.Second
 
 // vars, not consts: prog is the name the program was started by (main.go)
 var (
-	execUsage = "usage: " + prog + " exec [-cwd DIR] [-env K=V]... [-timeout S] [-stdin] [--json] [NAME] -- COMMAND [ARG...]"
+	execUsage = "usage: " + prog + " exec [-cwd DIR] [-env K[=V]]... [-timeout S] [-stdin] [--json] [NAME] -- COMMAND [ARG...]"
 	cpUsage   = "usage: " + prog + " cp [-mode OCTAL] [--json] LOCAL [NAME]:/PATH | [NAME]:/PATH LOCAL"
+)
+
+// execEnvVar holds the values of `-e NAME` as one JSON object, for a caller whose variables must not become trajrl's own.
+const execEnvVar = "TRAJRL_EXEC_ENV"
+
+var (
+	envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	// a shell keeps these for itself; none is a secret, so env(1) sets them
+	shellsOwn = regexp.MustCompile(`^(_|E?UID|PPID|GROUPS|SHLVL|SHELLOPTS|BASH.*|S?RANDOM|SECONDS|LINENO|HISTCMD|EPOCH.*|FUNCNAME|DIRSTACK)$`)
 )
 
 type envList []string
@@ -40,11 +51,107 @@ func (e *envList) String() string { return "" }
 
 func (e *envList) Set(v string) error {
 	k, _, ok := strings.Cut(v, "=")
-	if !ok || k == "" || strings.ContainsRune(v, 0) {
-		return errors.New("give NAME=VALUE")
+	if k == "" || strings.ContainsRune(v, 0) {
+		return errors.New("give NAME=VALUE, or NAME to take its value from this program's environment")
+	}
+	if !ok && !envName.MatchString(k) {
+		return errors.New("a NAME without a value is letters, digits and _, and does not start with a digit")
 	}
 	*e = append(*e, v)
 	return nil
+}
+
+func namedValues(names envList, given string, lookup func(string) (string, bool)) (map[string]string, error) {
+	var from map[string]string
+	if given != "" && json.Unmarshal([]byte(given), &from) != nil {
+		return nil, errors.New(execEnvVar + " is not a JSON object of strings")
+	}
+	vals := map[string]string{}
+	for _, k := range names {
+		if strings.Contains(k, "=") {
+			continue
+		}
+		v, ok := from[k]
+		if !ok {
+			v, ok = lookup(k)
+		}
+		if !ok {
+			return nil, fmt.Errorf("-e %s: %s is not set in this program's environment", k, k)
+		}
+		if strings.ContainsRune(v, 0) {
+			return nil, fmt.Errorf("-e %s: the value has a NUL byte", k)
+		}
+		vals[k] = v
+	}
+	return vals, nil
+}
+
+// envScript returns shell text that reads the values of the bare names from standard input, text that sets them, the
+// words for env(1), and the lines to read: those values are in no command line, here or in the sandbox.
+func envScript(env envList, vals map[string]string) (read, set, words, head string) {
+	last := map[string]int{}
+	for i, kv := range env {
+		k, _, _ := strings.Cut(kv, "=")
+		last[k] = i
+	}
+	for i, kv := range env {
+		k, _, given := strings.Cut(kv, "=")
+		switch {
+		case last[k] != i:
+		case given:
+			words += " " + shq(kv)
+		case shellsOwn.MatchString(k):
+			words += " " + shq(k+"="+vals[k])
+		default:
+			v := fmt.Sprintf("_trajrl_exec_%d", i)
+			read += fmt.Sprintf(`IFS= read -r %s && %[1]s=$(printf %%s "$%[1]s" | base64 -d && echo .) || exit 1; `, v)
+			set += fmt.Sprintf(`export %s="${%s%%.}" 2>/dev/null; `, k, v)
+			head += base64.StdEncoding.EncodeToString([]byte(vals[k])) + "\n"
+		}
+	}
+	return read, set, words, head
+}
+
+func execScript(cwd string, env envList, vals map[string]string, argv []string, timeout int) (script, head string) {
+	read, set, words, head := envScript(env, vals)
+	var b strings.Builder
+	if cwd != "" {
+		b.WriteString("cd -- " + shq(cwd) + " || exit 1; ")
+	}
+	b.WriteString(read + `exec 3>&2 4<&0 2>/dev/null; d=$(mktemp -d) && mkfifo "$d/o" "$d/e" || exit 1; cat "$d/o" 3>&- 4<&- & o=$!; cat "$d/e" >&3 3>&- 4<&- & e=$!; `)
+	run := "env --" + words + ` "$(command -v setsid)" --`
+	if set != "" {
+		run = `_trajrl_env=$(command -v env); _trajrl_sid=$(command -v setsid); (` + set + `exec "$_trajrl_env" --` + words + ` "$_trajrl_sid" --`
+	}
+	b.WriteString(run)
+	for _, a := range argv {
+		b.WriteString(" " + shq(a))
+	}
+	if set != "" {
+		b.WriteString(")")
+	}
+	after := func(secs int, then string) string {
+		return fmt.Sprintf(`(trap 'kill $s; exit' TERM; sleep %d & s=$!; wait $s; %s) >/dev/null 2>&1 </dev/null 3>&- &`, secs, then)
+	}
+	fmt.Fprintf(&b, ` <&4 >"$d/o" 2>"$d/e" 3>&- 4<&- & p=$!; exec 4<&-; %s w=$!; wait $p; c=$?; kill $w; %s k=$!; wait $o $e; kill $k; rm -rf "$d"; exit $c`,
+		after(timeout, "kill -KILL -$p"), after(2, `for f in /proc/[0-9]*/fd/*; do case $f in /proc/$o/*|/proc/$e/*) continue;; esac; if [ "$f" -ef "$d/o" ] || [ "$f" -ef "$d/e" ]; then kill $o $e; break; fi; done`))
+	return b.String(), head
+}
+
+// headThen gives a file, not only a reader: ssh reads a file itself, so the end of the command does not wait for the
+// end of rest.
+func headThen(head string, rest io.Reader) (*os.File, error) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	go func() {
+		defer w.Close()
+		if _, err := io.WriteString(w, head); err == nil {
+			io.Copy(w, rest)
+		}
+	}()
+	return r, nil
 }
 
 func shq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
@@ -236,7 +343,7 @@ func (w lineWriter) Write(p []byte) (int, error) {
 func execCmd(args []string) int {
 	fs := cmdFlags("exec")
 	var env envList
-	fs.Var(&env, "env", "an environment variable NAME=VALUE (repeat)")
+	fs.Var(&env, "env", "an environment variable NAME=VALUE, or NAME to take the value from this program's environment, so that it is in no command line (repeat)")
 	fs.Var(&env, "e", "the same as -env")
 	cwd := fs.String("cwd", "", "working directory (default /root)")
 	timeout := fs.Int("timeout", 60, fmt.Sprintf("seconds the command may run, at most %d; then it and its children are killed (exit 137)", sbxapi.MaxTimeout))
@@ -260,26 +367,23 @@ func execCmd(args []string) int {
 	if c == nil {
 		return code
 	}
-	var b strings.Builder
-	if *cwd != "" {
-		b.WriteString("cd -- " + shq(*cwd) + " || exit 1; ")
+	vals, err := namedValues(env, os.Getenv(execEnvVar), os.LookupEnv)
+	if err != nil {
+		return fail(clierr.Usage, "%v", err)
 	}
-	b.WriteString(`exec 3>&2 4<&0 2>/dev/null; d=$(mktemp -d) && mkfifo "$d/o" "$d/e" || exit 1; cat "$d/o" 3>&- 4<&- & o=$!; cat "$d/e" >&3 3>&- 4<&- & e=$!; env --`)
-	for _, kv := range env {
-		b.WriteString(" " + shq(kv))
-	}
-	b.WriteString(` "$(command -v setsid)" --`)
-	for _, a := range argv {
-		b.WriteString(" " + shq(a))
-	}
-	after := func(secs int, then string) string {
-		return fmt.Sprintf(`(trap 'kill $s; exit' TERM; sleep %d & s=$!; wait $s; %s) >/dev/null 2>&1 </dev/null 3>&- &`, secs, then)
-	}
-	fmt.Fprintf(&b, ` <&4 >"$d/o" 2>"$d/e" 3>&- 4<&- & p=$!; exec 4<&-; %s w=$!; wait $p; c=$?; kill $w; %s k=$!; wait $o $e; kill $k; rm -rf "$d"; exit $c`,
-		after(*timeout, "kill -KILL -$p"), after(2, `for f in /proc/[0-9]*/fd/*; do case $f in /proc/$o/*|/proc/$e/*) continue;; esac; if [ "$f" -ef "$d/o" ] || [ "$f" -ef "$d/e" ]; then kill $o $e; break; fi; done`))
+	os.Unsetenv(execEnvVar)
+	script, head := execScript(*cwd, env, vals, argv, *timeout)
 	var in io.Reader
 	if *stdin {
 		in = os.Stdin
+	}
+	if head != "" {
+		in = strings.NewReader(head)
+		if *stdin {
+			if in, err = headThen(head, os.Stdin); err != nil {
+				return fail(clierr.Failed, "%v", err)
+			}
+		}
 	}
 	var stdout, stderr io.Writer = os.Stdout, os.Stderr
 	var lines *jsonLines
@@ -293,7 +397,7 @@ func execCmd(args []string) int {
 	ctx, cancel := context.WithTimeout(context.Background(), limit+execGrace)
 	defer cancel()
 	t0 := time.Now()
-	code, err = inSandbox(ctx, c, name, b.String(), in, stdout, stderr)
+	code, err = inSandbox(ctx, c, name, script, in, stdout, stderr)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			err = clierr.With(clierr.Transport, fmt.Errorf("%s gave no exit code within %s of the command's time limit", name, execGrace))
