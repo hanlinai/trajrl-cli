@@ -28,7 +28,8 @@ These hold for every command below, with no exception:
   people); read `trajrl status --json`, whose `next` is the command to run next, and run commands.
 - **Run `next` until it is empty.** `trajrl status --json` has a top-level `next` (this machine's
   `setup` first, then its sandboxes), and a failing command's `--json` error may carry one too.
-  Run it, then read `trajrl status --json` again, until `next` is `""`. Hand it to the human when
+  Run it, then read `trajrl status --json` again, until `next` is `""` (but for `trajrl onboard -y`: "Set up once",
+  step 4). Hand it to the human when
   it needs them: a sign-in in a browser, a passphrase, or a file only they have (`FILE`, `NAME`).
 - **JSON for reading.** Add `--json` to every entry point command (`ls`, `show`, `stop`, ...) and
   parse that; the plain text is for people and changes.
@@ -47,8 +48,24 @@ These hold for every command below, with no exception:
 
 ## Set up once
 
-The human pastes the line from the website's Settings, `trajrl setup -entry HOST:PORT -entry-key
-'ssh-ed25519 ...'`. `trajrl whoami --json` then answers; if it does not, run that setup line.
+`trajrl onboard --json` lists what this machine still lacks, each step with its `next`; it exits 1 until `ready` is
+true. Two steps are the human's: approving the sign-in, and making the disk key.
+
+1. **Sign in.** Run `trajrl auth login --no-wait --json`. Give the human `verification_uri_complete` and `user_code`:
+   they open the link on any device, sign in (a new account is made there), check that the page shows the same code,
+   and authorize. Then run `trajrl auth login --wait --json`. It returns when they have; if your command's time runs
+   out first, run it again. The code lasts 10 minutes: after that, start again. The sign-in lasts 30 days, acts with
+   the human's own rights, and ends with `trajrl auth logout`.
+2. **SSH key.** With none on this machine, `ssh-keygen -t ed25519 -N '' -f ~/.ssh/id_ed25519`; never over a file that
+   exists. For another key of the human's, give `trajrl new` its path with `-i KEYFILE`.
+3. **Disk key.** Ask the human to run `trajrl key init` in a terminal of their own: it asks for a passphrase and shows
+   the recovery phrase once. Neither is for you to see. If they have a key already, it is `trajrl key restore`.
+4. **Launch policies.** `trajrl new NAME -y` accepts the published ones, which come with the program.
+   Until then `next` may say `trajrl onboard -y`, which also adds lines to the human's `~/.ssh/config`: skip that
+   `next`, unless they want `ssh root@NAME.DOMAIN`.
+5. **Credit.** `trajrl billing --json` is the balance. For more, `trajrl billing topup AMOUNT --json` answers a payment
+   page's `url`: give it to the human, who pays there. When the balance runs out, every sandbox is removed with its
+   disk at once, and a stopped one still pays for its disk: tell the human before it comes to that.
 
 ## Sandboxes
 
