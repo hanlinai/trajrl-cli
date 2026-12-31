@@ -148,3 +148,44 @@ func TestPBTEnvValueReachesEveryReader(t *testing.T) {
 		}
 	})
 }
+
+// An owner's script finds root's HOME, USER and the agents' PATH, as a login does, unless -env says otherwise; and it
+// is the script that was given.
+func TestPBTASetupScriptHasALoginsEnvironment(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	rapid.Check(t, func(rt *rapid.T) {
+		dir := t.TempDir()
+		name := rapid.SampledFrom([]string{"", "web"}).Draw(rt, "name")
+		var pairs [][2]string
+		if home := rapid.SampledFrom([]string{"", "/srv"}).Draw(rt, "HOME given"); home != "" {
+			pairs = append(pairs, [2]string{"HOME", home})
+		} else if name == "" {
+			pairs = append(pairs, [2]string{"A", "b"})
+		}
+		s := withEnv(name, pairs, "#!/bin/sh\necho \"$HOME $USER $PATH\"\nexit 3\n")
+		for from, to := range map[string]string{envDropIn[:strings.LastIndexByte(envDropIn, '/')]: "d", envFile: "environment", envOwnerScript: "setup.owner", "/etc/profile.d/agents.sh": "agents.sh"} {
+			s = strings.ReplaceAll(s, from, filepath.Join(dir, to))
+		}
+		s = strings.Replace(s, "timeout 120 systemctl daemon-reexec", "true", 1)
+		s = strings.Replace(s, "hostnamectl set-hostname", "false", 1)
+		if err := os.WriteFile(filepath.Join(dir, "agents.sh"), []byte("PATH=$HOME/agents:$PATH\nexport PATH\n"), 0o600); err != nil {
+			rt.Fatal(err)
+		}
+		script := filepath.Join(dir, "setup")
+		if err := os.WriteFile(script, []byte(s), 0o700); err != nil {
+			rt.Fatal(err)
+		}
+		cmd := exec.Command(script)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+		out, err := cmd.Output()
+		home := "/root"
+		if len(pairs) > 0 && pairs[0][0] == "HOME" {
+			home = "/srv"
+		}
+		if want := home + " root /root/agents:" + os.Getenv("PATH") + "\n"; string(out) != want || cmd.ProcessState.ExitCode() != 3 {
+			rt.Fatalf("the script saw %q and ended with %v, want %q and 3", out, err, want)
+		}
+	})
+}

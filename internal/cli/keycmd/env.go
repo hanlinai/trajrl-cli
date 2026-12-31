@@ -132,7 +132,7 @@ func withEnv(name string, pairs [][2]string, script string) string {
 	for _, kv := range pairs {
 		fmt.Fprintf(&exp, "export %s=\"%s\"\n", kv[0], kv[1])
 	}
-	return p + exp.String() +
+	return p + loginLike + exp.String() +
 		fmt.Sprintf("sed '1,/^%s$/d' \"$0\" >%s\n", envEndMarker, envOwnerScript) +
 		fmt.Sprintf("chmod 700 %s\n", envOwnerScript) +
 		fmt.Sprintf("exec %s\n", envOwnerScript) +
@@ -162,6 +162,9 @@ func setupWithEnv(name string, envArgs []string, script string, max int) (string
 	}
 	return s, nil
 }
+
+// loginLike gives the owner's script what root's login has: the setup unit starts it with neither.
+const loginLike = "export HOME=\"${HOME:-/root}\" USER=root LOGNAME=root\nif [ -r /etc/profile.d/agents.sh ]; then . /etc/profile.d/agents.sh; fi\n"
 
 func hostPrelude(name string) string {
 	if name == "" {

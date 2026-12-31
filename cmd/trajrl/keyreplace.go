@@ -488,10 +488,10 @@ func keyReplaceCmd(args []string) int {
 	}
 	fmt.Printf(`%s runs under the new key, with everything it had.
 
-  Look at it, then remove the old one, which the old key still opens, and its backups:
+  Look at it, then remove the old one, which the old key still opens:
     %s rm %s
   Whoever has a copy of the old disk can read what was on it: change the passwords and tokens you kept there.
-  Not carried over: shares, web addresses, a public address and backups of the old sandbox.
+  Not carried over: shares, web addresses and a public address of the old sandbox.
 `, name, prog, r.old())
 	if set := os.Getenv(keyDirEnv); set != "" {
 		fmt.Printf("  Your shell sets %s to the old key's directory, so commands would still use the old key. Set it to: %s\n", keyDirEnv, shellJoin([]string{r.dir}))

@@ -43,7 +43,7 @@ timeout 120 systemctl daemon-reexec || echo 'sbxkey -env: systemctl daemon-reexe
 		t.Fatalf("prelude:\n%s\nwant:\n%s", got, want)
 	}
 	script := "#!/bin/bash\necho hi\n"
-	wantAll := want + `export FOO="bar baz"
+	wantAll := want + loginLike + `export FOO="bar baz"
 export _B2="it's a=b 1%"
 export EMPTY=""
 sed '1,/^# sbxkey -env: end of prelude$/d' "$0" >/var/lib/tdx-sandbox/setup.owner

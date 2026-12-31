@@ -96,7 +96,7 @@ func TestSkillsInstall(t *testing.T) {
 	}
 
 	dir := filepath.Join(h.dir, "home", ".claude", "skills")
-	if out, errs, code := trajrl(t, "", "skills", "install"); code != 0 || strings.Count(out, ": installed\n") != 2 {
+	if out, errs, code := trajrl(t, "", "skills", "install"); code != 0 || strings.Count(out, ": installed\n") != 4 {
 		t.Fatalf("skills install: %d %q %q", code, out, errs)
 	}
 	for _, s := range all {
@@ -104,7 +104,7 @@ func TestSkillsInstall(t *testing.T) {
 			t.Fatalf("%s after install: %v", s.Name, err)
 		}
 	}
-	if out, _, code := trajrl(t, "", "skills", "install"); code != 0 || strings.Count(out, ": already installed\n") != 2 {
+	if out, _, code := trajrl(t, "", "skills", "install"); code != 0 || strings.Count(out, ": already installed\n") != 4 {
 		t.Fatalf("skills install again: %d %q", code, out)
 	}
 

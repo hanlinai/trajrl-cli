@@ -57,13 +57,13 @@ func TestHelpListsEveryCommand(t *testing.T) {
 		t.Fatalf("help: %d", code)
 	}
 	for _, w := range []string{"ls", "show", "new", "stop", "rm", "rename", "snapshot", "resize", "resize-disk", "set-image",
-		"domain", "share", "egress", "tag", "comment", "defaults", "token", "team", "billing", "stat", "backup", "account delete",
+		"domain", "share", "egress", "tag", "comment", "defaults", "token", "team", "billing", "stat", "account delete",
 		"whoami", "register", "wait", "sizes", "status", "doctor", "setup", "tui"} {
 		if !strings.Contains(out, "\n  trajrl "+w+" ") && !strings.Contains(out, "\n  trajrl "+w+"\n") {
 			t.Errorf("help does not list trajrl %s", w)
 		}
 	}
-	for _, s := range []string{"snapshot new NAME | ls NAME | restore NAME ID --yes", "backup new NAME | ls NAME | status NAME | restore NAME",
+	for _, s := range []string{"snapshot new NAME | ls NAME | restore NAME ID --yes",
 		"Sandboxes (the platform's)", "Account (the platform's)", "trajrl entry help: the platform's full reference", "trajrl help COMMAND"} {
 		if !strings.Contains(out, s) {
 			t.Errorf("help has no %q", s)

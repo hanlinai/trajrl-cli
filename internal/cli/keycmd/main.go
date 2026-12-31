@@ -189,6 +189,8 @@ type Options struct {
 	NoSSHConfig     bool
 	NotConfidential func(name string) bool
 	Up              func(name string)
+	// SetupDone waits for the setup script of a new sandbox and returns why it failed.
+	SetupDone func(name string) error
 }
 
 // options are this run's.
@@ -1142,6 +1144,9 @@ func unlock(o *opts, isNew bool, name string, entryArgs []string) error {
 			}
 		}
 		final, err = awaitRunning(entry, name, hostKey, image, o.wait, os.Stderr, up)
+		if err == nil && (isNew || o.firstBoot) && script != "" && options.SetupDone != nil {
+			err = options.SetupDone(name)
+		}
 	}
 	if err == nil && res.Mode == proto.ModeTDX {
 		// The quote at unlock is taken before the TD commits RTMR3 to the

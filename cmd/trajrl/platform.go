@@ -40,8 +40,7 @@ var Platform = []struct {
 		{Words: "rollback-accept", Usage: "NAME --yes", Help: "after a boot refused as a rollback: use the older disk as it is, once"},
 	}},
 	{"Copies of a disk", []PlatformCommand{
-		{Words: "snapshot", Usage: "new NAME | ls NAME | restore NAME ID --yes | rm NAME ID", Help: "copies of a stopped sandbox's disk, kept on its host"},
-		{Words: "backup", Usage: "new NAME | ls NAME | status NAME | restore NAME [ID] --yes", Help: "copies in a store apart from the hosts: new makes one, status says whether another is scheduled (trajrl backup export downloads one); a GPU sandbox has none: its data lives only on its machine"},
+		{Words: "snapshot", Usage: "new NAME | ls NAME | restore NAME ID --yes | rm NAME ID", Help: "copies of a stopped sandbox's disk, kept on its own machine and gone with it; the platform makes no backups: keep your own copy (trajrl cp NAME:/PATH LOCAL)"},
 	}},
 	{"Network and sharing", []PlatformCommand{
 		{Words: "share", Usage: "set-public NAME | set-private NAME", Help: "carry web traffic for NAME's host names to it, or not"},

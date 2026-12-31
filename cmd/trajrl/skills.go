@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"embed"
 	"errors"
 	"flag"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -80,13 +82,59 @@ func parseSkill(b []byte) (skill, error) {
 	return s, nil
 }
 
-// defaultSkillDir is where Claude Code reads a user's skills.
-func defaultSkillDir() string {
+// defaultSkillDirs is where agents read a user's skills: Claude Code the
+// first, Codex and Pi the second.
+func defaultSkillDirs() []string {
 	home, err := os.UserHomeDir()
-	if err != nil {
-		return filepath.Join(".claude", "skills")
+	if err != nil || !filepath.IsAbs(home) {
+		return nil
 	}
-	return filepath.Join(home, ".claude", "skills")
+	return []string{filepath.Join(home, ".claude", "skills"), filepath.Join(home, ".agents", "skills")}
+}
+
+// shipped says if b is a SKILL.md some trajrl carried, as it was:
+// skills/shipped.txt has the SHA-256 of each. A copy that is not one of them
+// was changed by its user.
+func shipped(b []byte) bool {
+	list, _ := skillFS.ReadFile("skills/shipped.txt")
+	return slices.Contains(strings.Fields(string(list)), fmt.Sprintf("%x", sha256.Sum256(b)))
+}
+
+// refreshSkills brings the installed skills that are an earlier trajrl's to
+// this one's. It installs none, and leaves one its user changed.
+func refreshSkills() {
+	all, err := skills()
+	if err != nil {
+		return
+	}
+	for _, dir := range defaultSkillDirs() {
+		for _, s := range all {
+			p := filepath.Join(dir, s.Name, "SKILL.md")
+			if old, err := os.ReadFile(p); err == nil && !bytes.Equal(old, s.Body) && shipped(old) {
+				writeSkill(p, s.Body)
+			}
+		}
+	}
+}
+
+// writeSkill replaces p whole: an agent may be reading it.
+func writeSkill(p string, body []byte) error {
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		p = real
+	}
+	f, err := os.CreateTemp(filepath.Dir(p), ".skill-*")
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(body)
+	err = errors.Join(err, f.Chmod(0o644), f.Close())
+	if err == nil {
+		err = os.Rename(f.Name(), p)
+	}
+	if err != nil {
+		os.Remove(f.Name())
+	}
+	return err
 }
 
 // skillsCmd is "skills list | show NAME | install [-dir DIR] [-force]".
@@ -128,12 +176,13 @@ func skillsCmd(args []string) int {
 }
 
 // skillsInstall writes DIR/NAME/SKILL.md for each skill asked for (all of
-// them by default). A SKILL.md there already with other content is refused,
-// and nothing is written, unless -force.
+// them by default), in every default directory unless one is given. A SKILL.md
+// there already that its user changed is refused, and nothing is written,
+// unless -force.
 func skillsInstall(args []string, all []skill) int {
 	fl := flag.NewFlagSet(prog+" skills install", flag.ContinueOnError)
 	fl.SetOutput(io.Discard)
-	dir := fl.String("dir", defaultSkillDir(), "the skills directory")
+	dir := fl.String("dir", "", "the skills directory")
 	force := fl.Bool("force", false, "replace a SKILL.md that differs")
 	if err := fl.Parse(args); err != nil {
 		return fail(2, "skills install: %v\nusage: %s skills install [-dir DIR] [-force] [NAME...]", err, prog)
@@ -153,33 +202,49 @@ func skillsInstall(args []string, all []skill) int {
 			}
 		}
 	}
+	dirs := defaultSkillDirs()
+	if *dir != "" {
+		dirs = []string{*dir}
+	}
+	if len(dirs) == 0 {
+		return fail(1, "there is no home directory to install into: set HOME, or give -dir DIR")
+	}
+	type place struct {
+		path string
+		body []byte
+	}
+	var places []place
+	for _, d := range dirs {
+		for _, s := range want {
+			places = append(places, place{filepath.Join(d, s.Name, "SKILL.md"), s.Body})
+		}
+	}
 	var differ []string
-	for _, s := range want {
-		old, err := os.ReadFile(filepath.Join(*dir, s.Name, "SKILL.md"))
+	for _, p := range places {
+		old, err := os.ReadFile(p.path)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 		case err != nil:
 			return fail(1, "%v", err)
-		case !bytes.Equal(old, s.Body):
-			differ = append(differ, filepath.Join(*dir, s.Name, "SKILL.md"))
+		case !bytes.Equal(old, p.body) && !shipped(old):
+			differ = append(differ, p.path)
 		}
 	}
 	if len(differ) > 0 && !*force {
 		return fail(1, "not installed: these differ from trajrl's and would be replaced:\n  %s\n(-force replaces them)", strings.Join(differ, "\n  "))
 	}
-	for _, s := range want {
-		p := filepath.Join(*dir, s.Name, "SKILL.md")
-		if old, err := os.ReadFile(p); err == nil && bytes.Equal(old, s.Body) {
-			fmt.Printf("%s: already installed\n", p)
+	for _, p := range places {
+		if old, err := os.ReadFile(p.path); err == nil && bytes.Equal(old, p.body) {
+			fmt.Printf("%s: already installed\n", p.path)
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(p.path), 0o755); err != nil {
 			return fail(1, "%v", err)
 		}
-		if err := os.WriteFile(p, s.Body, 0o644); err != nil {
+		if err := writeSkill(p.path, p.body); err != nil {
 			return fail(1, "%v", err)
 		}
-		fmt.Printf("%s: installed\n", p)
+		fmt.Printf("%s: installed\n", p.path)
 	}
 	return 0
 }

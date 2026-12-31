@@ -18,16 +18,16 @@ var ownGroups = []struct {
 	Names []string
 }{
 	{"Start here", []string{"onboard", "auth", "setup", "doctor", "status", "dashboard"}},
-	{"Sandboxes, checked on this machine", []string{"new", "start", "restart", "unlock", "keep", "restore", "verify", "ssh", "proxy", "exec", "cp", "rename", "known-hosts"}},
+	{"Sandboxes, checked on this machine", []string{"new", "start", "restart", "unlock", "keep", "verify", "ssh", "proxy", "exec", "cp", "rename", "known-hosts"}},
 	{"Your keys and the images you accept", []string{"key", "keys", "recovery-key", "policy"}},
-	{"Sharing and backups", []string{"share", "backup"}},
+	{"Sharing", []string{"share"}},
 	{"More", []string{"tui", "skills", "version", "update", "help", "entry", "sbxkey", "sbxverify", "sbxapi"}},
 }
 
 // withPlatformText are trajrl's own commands that hand flags or
 // subcommands to the platform's command of the same name: trajrl help
 // NAME shows the platform's text too.
-var withPlatformText = []string{"new", "share", "backup"}
+var withPlatformText = []string{"new", "share"}
 
 // helpLine writes one command of the help: its line, then what it does.
 func helpLine(w io.Writer, words, usage, what string) {
@@ -130,7 +130,7 @@ var flagsBeforeHelp = []string{"onboard", "setup", "auth", "doctor", "status", "
 
 func helpFor(args []string) (words []string, ok bool) {
 	if len(args) < 2 || slices.Contains(flagsBeforeHelp, args[0]) ||
-		slices.Contains([]string{"key passphrase", "key replace", "backup export"}, args[0]+" "+args[1]) {
+		slices.Contains([]string{"key passphrase", "key replace"}, args[0]+" "+args[1]) {
 		return nil, false
 	}
 	words = args[:1]

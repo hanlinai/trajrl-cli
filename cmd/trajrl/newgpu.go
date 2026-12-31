@@ -404,7 +404,7 @@ func pageLine(k, v string) { fmt.Fprintf(os.Stderr, "  %-10s %s\n", k, v) }
 
 func dataNote(args []string) string {
 	name, _ := keycmd.NameOfNew(args)
-	return fmt.Sprintf("on that machine only; a copy elsewhere exists only if you make one: %s backup new %s", prog, name)
+	return fmt.Sprintf("on that machine only, and gone if it is: the platform makes no backups. Keep your own copy: %s cp %s:/PATH LOCAL", prog, name)
 }
 
 func hourCovered(c *config, what string, perHour float64, cur string, yes bool) (string, string) {

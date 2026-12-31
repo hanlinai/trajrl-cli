@@ -118,7 +118,7 @@ func execScript(cwd string, env envList, vals map[string]string, argv []string, 
 	if cwd != "" {
 		b.WriteString("cd -- " + shq(cwd) + " || exit 1; ")
 	}
-	b.WriteString(read + `exec 3>&2 4<&0 2>/dev/null; d=$(mktemp -d) && mkfifo "$d/o" "$d/e" || exit 1; cat "$d/o" 3>&- 4<&- & o=$!; cat "$d/e" >&3 3>&- 4<&- & e=$!; `)
+	b.WriteString(read + `if [ -r /etc/profile.d/agents.sh ]; then . /etc/profile.d/agents.sh; fi; ` + `exec 3>&2 4<&0 2>/dev/null; d=$(mktemp -d) && mkfifo "$d/o" "$d/e" || exit 1; cat "$d/o" 3>&- 4<&- & o=$!; cat "$d/e" >&3 3>&- 4<&- & e=$!; `)
 	run := "env --" + words + ` "$(command -v setsid)" --`
 	if set != "" {
 		run = `_trajrl_env=$(command -v env); _trajrl_sid=$(command -v setsid); (` + set + `exec "$_trajrl_env" --` + words + ` "$_trajrl_sid" --`

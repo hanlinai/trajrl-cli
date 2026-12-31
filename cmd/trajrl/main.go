@@ -32,7 +32,7 @@ import (
 )
 
 // version is trajrl's version, set here in the source (no -X at build).
-const version = "0.7.25"
+const version = "0.7.26"
 
 // prog is the name the program goes by in what it prints: trajrl, or stator when it is run by that name (a link or
 // a copy named stator, which the installers add). Stator is the product's new name; both names are one program, with
@@ -79,7 +79,6 @@ var handlers = map[string]func(args []string) int{
 	"start":        bootCmd,
 	"restart":      bootCmd,
 	"unlock":       bootCmd,
-	"restore":      restoreCmd,
 	"keep":         keepCmd,
 	"known-hosts":  knownHostsCmd,
 	"rename":       renameCmd,
@@ -90,7 +89,6 @@ var handlers = map[string]func(args []string) int{
 	"cp":           cpCmd,
 	"policy":       policyCmd,
 	"share":        shareCmd,
-	"backup":       backupCmd,
 	"doctor":       doctorCmd,
 	"skills":       skillsCmd,
 	"version":      versionCmd,
@@ -135,6 +133,9 @@ func run(args []string) int {
 			fmt.Fprintf(os.Stderr, "note: the published launch policies this %s carries could not all be added: %v\n", prog, err)
 		}
 	}
+	if args[0] != "proxy" && args[0] != "skills" {
+		refreshSkills()
+	}
 	switch args[0] {
 	case "-h", "-help", "--help":
 		help(os.Stdout)
@@ -158,7 +159,7 @@ func run(args []string) int {
 		switch {
 		case w[0] == "start" || w[0] == "unlock" || w[0] == "stop" || w[0] == "restart" || w[0] == "rm" || w[0] == "rename":
 			closeShared(w[1:])
-		case (w[0] == "snapshot" || w[0] == "backup") && len(w) > 2 && w[1] == "restore":
+		case w[0] == "snapshot" && len(w) > 2 && w[1] == "restore":
 			closeShared(w[2:])
 		}
 	}
@@ -179,7 +180,7 @@ func run(args []string) int {
 		ownerkey.Tool = prog
 	}
 	switch args[0] {
-	case "exec", "cp", "new", "start", "restart", "unlock", "restore", "verify", "keys", "recovery-key":
+	case "exec", "cp", "new", "start", "restart", "unlock", "verify", "keys", "recovery-key":
 		if keyFileMissing(args) {
 			return fail(clierr.Usage, "-i needs your SSH private key file: -i KEYFILE")
 		}
@@ -300,6 +301,7 @@ func bootCmd(args []string) int {
 	o.JSON = args[0] != "known-hosts" && clierr.WantsJSON(args[1:])
 	o.Restart = restart
 	o.Up = preopen
+	o.SetupDone = func(name string) error { return setupDone(c, name, setupWait) }
 	if chs := checkSSHConfig(c); len(chs) > 0 && chs[0].Status != "ok" {
 		o.NoSSHConfig = true
 	}
