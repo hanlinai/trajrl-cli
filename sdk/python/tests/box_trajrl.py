@@ -40,7 +40,10 @@ def main():
         ids.setdefault(n, "sbx-" + n)
     if cmd == "ls":
         return say([{"name": n, "state": s, "id": ids[n]} for n, s in boxes.items()])
-    name = args[0].partition(":")[0]
+    if cmd == "share":
+        _, name, port, _ = args
+    else:
+        name = args[0].partition(":")[0]
     if cmd == "cp":
         inward = not args[0].startswith("/")
         name = (args[0] if inward else args[1]).partition(":")[0]
@@ -81,6 +84,17 @@ def main():
         return say({"name": name, "state": "running"})
     if cmd == "show":
         return say({"name": name, "state": boxes[name], "id": ids[name]})
+    if cmd == "share":
+        ports = state.setdefault("ports", {}).setdefault(name, {})
+        if port not in ports and len(ports) >= 10:
+            die("at most 10 open ports per sandbox")
+        if port not in ports:
+            state["next"] = state.get("next", 30000) + 1
+            ports[port] = "192.0.2.%d:%d" % (len(name), state["next"])
+            save()
+        silent = state.get("silent")
+        return say({"name": name, "state": boxes[name], "shared_ports": [
+            {"port": int(p), **({} if silent else {"address": a})} for p, a in sorted(ports.items(), key=lambda x: int(x[0]))]})
     if boxes[name] == "stopped":
         die("%s is stopped: run trajrl start %s" % (name, name), 255)
     if cmd == "exec":

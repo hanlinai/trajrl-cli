@@ -119,7 +119,7 @@ with Sandbox.create() as sandbox:       # made, verified, unlocked; removed when
     print(sandbox.commands.run("python3 /root/hello.py").stdout)
 ```
 
-It has `Sandbox.create`, `Sandbox.connect`, `kill`, `is_running`; `commands.run` with `envs`, `cwd`,
+It has `Sandbox.create`, `Sandbox.connect`, `kill`, `is_running`, `get_host`; `commands.run` with `envs`, `cwd`,
 `timeout`, `on_stdout` and `on_stderr`; `files.read`, `write`, `write_files`, `list`, `exists`,
 `get_info`, `make_dir`, `rename` and `remove`; and exceptions of the same names
 (`CommandExitException`, `TimeoutException`, `FileNotFoundException`, ...), all `SandboxException`.
@@ -139,7 +139,11 @@ What differs:
 - `envs=` of `create` hold for commands run through that object, not for other programs that connect. Like `env=` of `exec`, they are in the command line of
   the local `trajrl`, where other users of your machine can see them while it runs.
 
-Not there: `run_code`, `pause`, `get_host`, background commands, templates and `AsyncSandbox`. An
+- `get_host(port)` opens the port to the Internet and answers `IP:PORT`, an address of the machine the
+  sandbox runs on. Nothing adds TLS: use `http://`, or bring a certificate. The program listens on
+  `0.0.0.0`. `trajrl share port-rm NAME PORT` closes it.
+
+Not there: `run_code`, `pause`, background commands, templates and `AsyncSandbox`. An
 argument or method that is not supported raises `NotSupportedException`, which says what to do
 instead.
 

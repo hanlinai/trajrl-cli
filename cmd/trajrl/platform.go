@@ -22,7 +22,7 @@ var Platform = []struct {
 	Commands []PlatformCommand
 }{
 	{"Sandboxes", []PlatformCommand{
-		{Words: "ls", Usage: "[-l] [--tag TAG]", Help: "your sandboxes (trajrl status adds what this machine verified)"},
+		{Words: "ls", Usage: "[-l] [--tag TAG] [NAME|PATTERN]", Help: "your sandboxes, or those whose name fits: ls 'exp-*' (trajrl status adds what this machine verified)"},
 		{Words: "show", Usage: "NAME [--log [--lines N]]", Help: "one sandbox, with how to log in; --log: its serial console"},
 		{Words: "wait", Usage: "NAME [--timeout 30m]", Help: "until NAME is running, or has failed"},
 		{Words: "stop", Usage: "NAME", Help: "stop NAME (trajrl start NAME starts it again)"},
@@ -44,7 +44,7 @@ var Platform = []struct {
 	}},
 	{"Network and sharing", []PlatformCommand{
 		{Words: "share", Usage: "set-public NAME | set-private NAME", Help: "carry web traffic for NAME's host names to it, or not"},
-		{Words: "share", Usage: "port NAME PORT [--direct] | port-rm NAME PORT", Help: "HTTPS for NAME-ACCOUNT-PORT reaches guest port PORT"},
+		{Words: "share", Usage: "port NAME PORT | port-rm NAME PORT", Help: "open NAME's TCP port PORT to the Internet, at a port of its machine's own address, or close it"},
 		{Words: "share", Usage: "ssh NAME ACCOUNT | ssh-rm NAME ACCOUNT", Help: "carry ACCOUNT's ssh to NAME (trajrl adds the host key for them)"},
 		{Words: "share", Usage: "ipv6-ssh NAME on|off", Help: "ssh straight to NAME's own IPv6 address, past the platform's checks"},
 		{Words: "domain", Usage: "add NAME DOMAIN | rm NAME DOMAIN | ls [NAME]", Help: "a host name of your own for NAME"},

@@ -191,8 +191,7 @@ _ATTRIBUTE_INSTEAD = {
     "set_timeout": "a sandbox is kept, and charged for, until kill()",
     "pause": "a TDX sandbox's memory cannot be saved; trajrl stop NAME keeps its disk",
     "create_snapshot": "a TDX sandbox's memory cannot be saved; trajrl snapshot new NAME copies its disk",
-    "get_host": "forward the port with trajrl ssh -L PORT:localhost:PORT NAME",
-    "get_mcp_url": "start the MCP server with commands.run and forward its port with trajrl ssh -L",
+    "get_mcp_url": "start the MCP server with commands.run and open its port with get_host",
     "pty": "use trajrl ssh NAME",
     "git": "run git with commands.run",
 }
@@ -569,6 +568,23 @@ class Sandbox:
         _options(None, request_timeout)
         box = self._now()
         return box is not None and box.state == "running"
+
+    def get_host(self, port: int) -> str:
+        """IP:PORT where anybody on the Internet reaches this TCP port of the
+        sandbox. Opens the port if it is closed; trajrl share port-rm NAME PORT
+        closes it. Nothing adds TLS: http://IP:PORT, unless the program in the
+        sandbox has a certificate."""
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            raise InvalidArgumentException(f"not a TCP port: {port!r}")
+        box = self._now()
+        if box is None:
+            raise SandboxNotFoundException(f"sandbox {self.sandbox_id} is gone")
+        with _e2b_errors():
+            shown = box._cli.run(["share", "port", box.name, str(port), "--json"])
+        for p in shown.get("shared_ports") or ():
+            if p.get("port") == port and p.get("address"):
+                return p["address"]
+        raise SandboxException(f"port {port} of {box.name} is open, and its machine did not say where: trajrl show {box.name}")
 
     def kill(self) -> bool:
         """Remove the sandbox and its disk, for good. False if it was gone."""

@@ -94,7 +94,7 @@ true. Two steps are the human's: approving the sign-in, and making the disk key.
 
 | Task | Command |
 |---|---|
-| list | `trajrl ls --json` |
+| list, or only those whose name fits | `trajrl ls --json`, `trajrl ls 'exp-*' --json` |
 | one sandbox: state, size, `https_url`, `ssh_command` | `trajrl show NAME --json` |
 | sizes and their prices, machines on offer (each `id`, vCPUs, memory, GPUs, `per_hour`, `free`), images there are | `trajrl sizes --json`, `trajrl offers --json`, `trajrl images --json` |
 | create (verifies the TD, unlocks the first boot); the platform picks the machine | `trajrl new NAME [--size 1c2g\|2c4g\|4c8g] [--image I]` (default 1c2g) |
@@ -147,8 +147,8 @@ then try again.
 
 | Task | Command |
 |---|---|
+| let anybody on the Internet reach TCP port PORT of it, or close it; what listens there decides who gets in, and what is not encrypted the machine's provider can read | `trajrl share port NAME PORT --json` (`shared_ports[].address` is where: `IP:PORT`), `trajrl share port-rm NAME PORT --json` |
 | serve its web ports 443/80 publicly, or stop | `trajrl share set-public NAME --json`, `trajrl share set-private NAME --json` |
-| also serve guest port PORT (3000-9999) | `trajrl share port NAME PORT --json`, `trajrl share port-rm NAME PORT --json` |
 | a domain of the owner's | `trajrl domain add NAME DOMAIN --json`, `trajrl domain ls NAME --json` |
 | what it may connect to | `trajrl egress NAME --json`; set with `trajrl egress NAME open\|none\|allow DEST... --json` |
 | snapshots (stop NAME first) | `trajrl snapshot new NAME --json`, `trajrl snapshot ls NAME --json` |

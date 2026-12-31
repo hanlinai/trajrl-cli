@@ -107,11 +107,11 @@ func TestHelpSection(t *testing.T) {
 		has, hasnt []string
 	}{
 		{[]string{"stop"}, []string{"  start NAME | stop NAME | restart NAME\n"}, []string{"rm NAME"}},
-		{[]string{"share", "port"}, []string{"share port NAME PORT [--direct]", "3000-9999"}, []string{"share ssh NAME", "set-public"}},
+		{[]string{"share", "port"}, []string{"share port NAME PORT | share port-rm NAME PORT", "at most 10"}, []string{"share ssh NAME", "set-public"}},
 		{[]string{"share"}, []string{"share set-public", "share port NAME", "share ssh NAME ACCOUNT", "share ipv6-ssh"}, []string{"egress"}},
 		{[]string{"images"}, []string{"sizes | images"}, nil},
 		{[]string{"account", "delete"}, []string{"account delete --confirm ACCOUNT", "refused while it has"}, []string{"whoami"}},
-		{[]string{"ls"}, []string{"ls [-l] [--tag TAG]", "with tag TAG"}, []string{"show NAME"}},
+		{[]string{"ls"}, []string{"ls [-l] [--tag TAG] [NAME|PATTERN]", "with tag TAG"}, []string{"show NAME"}},
 		{[]string{"nosuch"}, nil, nil},
 	} {
 		sec := helpSection(text, c.words)
@@ -155,7 +155,7 @@ func TestHelpCommand(t *testing.T) {
 	}
 	out, _, code = trajrl(t, "", "help", "share", "port")
 	if code != 0 || !strings.HasPrefix(out, "  trajrl share ssh NAME ACCOUNT") || !strings.Contains(out, "The platform's share port") ||
-		!strings.Contains(out, "share port NAME PORT [--direct]") || strings.Contains(out, "share ipv6-ssh") {
+		!strings.Contains(out, "share port NAME PORT | share port-rm NAME PORT") || strings.Contains(out, "share ipv6-ssh") {
 		t.Errorf("help share port: %d\n%s", code, out)
 	}
 	out, _, code = trajrl(t, "", "help", "verify")

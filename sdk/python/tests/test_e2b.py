@@ -299,6 +299,45 @@ def test_what_is_not_supported_is_refused_and_nothing_is_made(sandbox, box):
     assert box.boxes == before
 
 
+def test_get_host_answers_where_exactly_that_port_is(box):
+    rnd = random.Random(SEED)
+    for _ in range(ROUNDS):
+        names = ["web", "w2", "other"]
+        box.set({n: "running" for n in names}, ports={}, silent=False)
+        sandboxes = {n: Sandbox.connect(n, client=box.client) for n in names}
+        told = {}
+        for _ in range(rnd.randrange(4, 12)):
+            n, port = rnd.choice(names), rnd.choice([1, 22, 80, 443, 3000, 8000, 65535])
+            host = sandboxes[n].get_host(port)
+            assert told.setdefault((n, port), host) == host
+            assert json.loads(box.file.read_text())["ports"][n][str(port)] == host
+        assert len(set(told.values())) == len(told)
+        have = json.loads(box.file.read_text())["ports"]
+        assert {(n, int(p)) for n in have for p in have[n]} == set(told)
+        for bad in [0, -1, 65536, "80", None, True, 80.0]:
+            with pytest.raises(e2b.InvalidArgumentException):
+                sandboxes["web"].get_host(bad)
+        assert json.loads(box.file.read_text())["ports"] == have
+        box.set(silent=True)
+        with pytest.raises(e2b.SandboxException, match="did not say where"):
+            sandboxes["web"].get_host(9000)
+        free = [p for p in range(4000, 4011) if ("w2", p) not in told]
+        box.set(silent=False)
+        with pytest.raises(e2b.SandboxException, match="at most 10"):
+            for port in free:
+                told["w2", port] = sandboxes["w2"].get_host(port)
+        assert len(set(told.values())) == len(told)
+        state = json.loads(box.file.read_text())
+        state["boxes"]["moved"] = state["boxes"].pop("other")
+        state["ids"].update(moved=state["ids"].pop("other"), web="sbx-somebody-elses")
+        box.file.write_text(json.dumps(state))
+        assert sandboxes["other"].get_host(5000) == json.loads(box.file.read_text())["ports"]["moved"]["5000"]
+        before = json.loads(box.file.read_text())["ports"]
+        with pytest.raises(e2b.SandboxNotFoundException):
+            sandboxes["web"].get_host(5001)
+        assert json.loads(box.file.read_text())["ports"] == before
+
+
 def rnd_value(name):
     return random.Random(name).choice([0, False, 300, "x", {}])
 

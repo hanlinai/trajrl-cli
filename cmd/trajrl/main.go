@@ -32,7 +32,7 @@ import (
 )
 
 // version is trajrl's version, set here in the source (no -X at build).
-const version = "0.7.26"
+const version = "0.7.27"
 
 // prog is the name the program goes by in what it prints: trajrl, or stator when it is run by that name (a link or
 // a copy named stator, which the installers add). Stator is the product's new name; both names are one program, with
