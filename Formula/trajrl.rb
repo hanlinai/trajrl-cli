@@ -5,21 +5,21 @@
 class Trajrl < Formula
   desc "Owner's command line for TrajRL sandboxes; verifies Intel TDX attestation"
   homepage "https://github.com/hanlinai/trajrl-cli"
-  version "0.7.27"
+  version "0.7.28"
   license "TBD (#130)"
 
   on_macos do
     if Hardware::CPU.intel?
-      url "https://github.com/hanlinai/trajrl-cli/releases/download/v0.7.27/trajrl_0.7.27_darwin_amd64.tar.gz"
-      sha256 "5130c3fe237c76f712ea06e03efd2bca78b1e97bf51f560ce2c6da8190220e99"
+      url "https://github.com/hanlinai/trajrl-cli/releases/download/v0.7.28/trajrl_0.7.28_darwin_amd64.tar.gz"
+      sha256 "f4b338dc639fff3b491dd8fc6aecb14e7b03ba65b862a8bce5ffd027ea008e1f"
 
       define_method(:install) do
         bin.install "trajrl"
       end
     end
     if Hardware::CPU.arm?
-      url "https://github.com/hanlinai/trajrl-cli/releases/download/v0.7.27/trajrl_0.7.27_darwin_arm64.tar.gz"
-      sha256 "38e9ee9553adde05e2b268204a9f0e1c35ebd118120114bc56458c11a8bfa1ab"
+      url "https://github.com/hanlinai/trajrl-cli/releases/download/v0.7.28/trajrl_0.7.28_darwin_arm64.tar.gz"
+      sha256 "680ba0598f9bbeda3a181b8d033231f2a20220c03963d228b41e2c7574bd8faa"
 
       define_method(:install) do
         bin.install "trajrl"
@@ -29,15 +29,15 @@ class Trajrl < Formula
 
   on_linux do
     if Hardware::CPU.intel? && Hardware::CPU.is_64_bit?
-      url "https://github.com/hanlinai/trajrl-cli/releases/download/v0.7.27/trajrl_0.7.27_linux_amd64.tar.gz"
-      sha256 "5e2206a27249399e81000907f2b46e73e2528702731093222e23f44974b04a33"
+      url "https://github.com/hanlinai/trajrl-cli/releases/download/v0.7.28/trajrl_0.7.28_linux_amd64.tar.gz"
+      sha256 "b990c59b51847947711a22bb346a8aab57981f7772e1311ffeef7daddf25686a"
       define_method(:install) do
         bin.install "trajrl"
       end
     end
     if Hardware::CPU.arm? && Hardware::CPU.is_64_bit?
-      url "https://github.com/hanlinai/trajrl-cli/releases/download/v0.7.27/trajrl_0.7.27_linux_arm64.tar.gz"
-      sha256 "badb086dbee6fc4eb5ab594e23b742f442a50cbe40190c9430492b1dafe85ad9"
+      url "https://github.com/hanlinai/trajrl-cli/releases/download/v0.7.28/trajrl_0.7.28_linux_arm64.tar.gz"
+      sha256 "a1026fb9a4c9931e00884268f60991e302edfdceaa7d1c46d78a7f140964e87c"
       define_method(:install) do
         bin.install "trajrl"
       end
