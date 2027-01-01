@@ -200,7 +200,7 @@ func startShared(ctx context.Context, p string, args []string) (shared, ok bool)
 	log := sharedLog(p)
 	os.WriteFile(log, nil, 0o600)
 	cmd := exec.CommandContext(ctx, "ssh", append([]string{"-E", log, "-f", "-N", "-o", "ControlMaster=auto", "-o", `ControlPath="` + p + `"`, "-o", "ControlPersist=600",
-		"-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3"}, args...)...)
+		"-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=4"}, args...)...)
 	cmd.Env = append(os.Environ(), proxyLog+"="+log)
 	detach(cmd)
 	return true, cmd.Run() == nil
